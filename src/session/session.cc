@@ -1403,6 +1403,20 @@ bool IsJapaneseScriptSignal(char32_t c) {
   return false;
 }
 
+bool ContainsHalfwidthCharacter(absl::string_view text) {
+  for (ConstChar32Iterator iter(text); !iter.Done(); iter.Next()) {
+    const char32_t cp = iter.Get();
+    // Block all ASCII (including halfwidth alphanumeric, digits, symbols,
+    // space) and Unicode Halfwidth Katakana / Halfwidth Forms.
+    if (cp <= 0x7Fu || (cp >= 0xFF61u && cp <= 0xFF9Fu) ||
+        (cp >= 0xFFA0u && cp <= 0xFFDCu) ||
+        (cp >= 0xFFE8u && cp <= 0xFFEEu)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool ContainsJapaneseScriptSignal(
     absl::string_view text) {
   for (ConstChar32Iterator iter(text);
@@ -7111,6 +7125,7 @@ void Session::OverrideOutputWithDeferredZenzLivePresentation(
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(true);
   output->set_zenz_live_correction_applied(false);
+  output->set_zenz_live_correction_fallback(false);
 }
 
 void Session::RestoreDeferredZenzLivePresentationForEditing() {
@@ -7233,6 +7248,7 @@ bool Session::RevealDeferredZenzLiveConversion(
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(false);
   output->set_zenz_live_correction_applied(false);
+  output->set_zenz_live_correction_fallback(false);
   return true;
 }
 
@@ -7262,6 +7278,7 @@ void Session::ClearZenzLiveCorrectionState() {
   zenz_live_mozc_value_.clear();
   zenz_live_context_class_.clear();
   zenz_live_left_context_.clear();
+  zenz_live_fallback_ = false;
   zenz_live_preedit_output_.Clear();
   zenz_live_stable_spans_.clear();
 }
@@ -7290,11 +7307,31 @@ bool Session::MaybeApplyZenzFeedbackLiveCorrection(
     return false;
   }
 
-  if (context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
+  const commands::Context::InputFieldType field_type =
+      context_->composer().GetInputFieldType();
+  if (field_type == commands::Context::PASSWORD ||
+      field_type == commands::Context::NUMBER ||
+      field_type == commands::Context::TEL) {
+    return false;
+  }
+
+  // Send to Zenz (Sarashina / GPT) only during Japanese (fullwidth kana)
+  // input modes; keep halfwidth / ASCII input strictly local.
+  const transliteration::TransliterationType input_mode =
+      context_->composer().GetInputMode();
+  if (input_mode != transliteration::HIRAGANA &&
+      input_mode != transliteration::FULL_KATAKANA) {
     return false;
   }
 
   if (live_conversion_key_.empty() || live_conversion_value_.empty()) {
+    return false;
+  }
+
+  if (ContainsHalfwidthCharacter(live_conversion_key_)) {
+    ZenzDebugOutput(absl::StrCat(
+        "[zenz] skip halfwidth_key ",
+        ZenzRedactedTextStats("key", live_conversion_key_)));
     return false;
   }
 
@@ -7508,6 +7545,7 @@ bool Session::MaybeApplyZenzFeedbackLiveCorrection(
     zenz_live_mozc_value_ = live_conversion_value_;
     zenz_live_context_class_ = context_class;
     zenz_live_left_context_ = left_context_for_validation;
+    zenz_live_fallback_ = false;
 
     ZenzDebugOutput(absl::StrCat(
         "[zenz-feedback] fast path applied ",
@@ -7647,11 +7685,31 @@ bool Session::MaybeScheduleZenzLiveCorrection(
     return false;
   }
 
-  if (context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
+  const commands::Context::InputFieldType field_type =
+      context_->composer().GetInputFieldType();
+  if (field_type == commands::Context::PASSWORD ||
+      field_type == commands::Context::NUMBER ||
+      field_type == commands::Context::TEL) {
+    return false;
+  }
+
+  // Send to Zenz (Sarashina / GPT) only during Japanese (fullwidth kana)
+  // input modes; keep halfwidth / ASCII input strictly local.
+  const transliteration::TransliterationType input_mode =
+      context_->composer().GetInputMode();
+  if (input_mode != transliteration::HIRAGANA &&
+      input_mode != transliteration::FULL_KATAKANA) {
     return false;
   }
 
   if (live_conversion_key_.empty() || live_conversion_value_.empty()) {
+    return false;
+  }
+
+  if (ContainsHalfwidthCharacter(live_conversion_key_)) {
+    ZenzDebugOutput(absl::StrCat(
+        "[zenz] skip halfwidth_key ",
+        ZenzRedactedTextStats("key", live_conversion_key_)));
     return false;
   }
 
@@ -8504,6 +8562,7 @@ bool Session::ApplyZenzLiveCorrectionResult(
   zenz_live_mozc_value_ = pending_zenz_live_.mozc_value;
   zenz_live_context_class_ = context_class.empty() ? "empty" : context_class;
   zenz_live_left_context_ = pending_zenz_live_.left_context;
+  zenz_live_fallback_ = absl::StartsWith(response.debug, "fallback:");
   pending_zenz_live_.pending = false;
 
   // Preserve previously proven reading/value boundaries across Zenz rounds.
@@ -8561,6 +8620,7 @@ bool Session::OutputZenzLiveCorrection(
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(false);
   output->set_zenz_live_correction_applied(true);
+  output->set_zenz_live_correction_fallback(zenz_live_fallback_);
 
   commands::Preedit* preedit = output->mutable_preedit();
   preedit->Clear();
@@ -8684,6 +8744,7 @@ bool Session::RevertZenzLiveCorrectionToNormalConversion(
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(false);
   output->set_zenz_live_correction_applied(false);
+  output->set_zenz_live_correction_fallback(false);
 
   return true;
 }

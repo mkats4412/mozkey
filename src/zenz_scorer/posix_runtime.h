@@ -5,6 +5,7 @@
 #include <string>
 
 #include "zenz_scorer/llama_server_process.h"
+#include "zenz_scorer/zenz_backend_config.h"
 
 namespace mozc {
 namespace zenz_scorer {
@@ -14,7 +15,13 @@ class PosixZenzScorerServer;
 struct PosixScorerRuntimeOptions {
   std::string socket_path;
   LlamaServerProcessOptions llama_server;
+  ZenzBackendConfig backend_config;
   int n_predict = 64;
+
+  PosixScorerRuntimeOptions() {
+    backend_config = DefaultZenzBackendConfig();
+    backend_config.mode = ScorerBackendMode::kLlamaServer;
+  }
 };
 
 // Owns the complete macOS scorer runtime: the private Unix-domain socket
@@ -40,6 +47,8 @@ class PosixScorerRuntime final {
  private:
   PosixScorerRuntimeOptions options_;
   LlamaServerProcess llama_process_;
+  std::shared_ptr<FallbackApiKeyProvider> primary_key_provider_;
+  std::shared_ptr<FallbackApiKeyProvider> key_provider_;
   std::unique_ptr<PosixZenzScorerServer> server_;
 };
 

@@ -12,7 +12,14 @@
 namespace mozc::renderer {
 
 // This is the DISPLAY status, not a per-character provenance claim.
-enum class ConversionDisplayStatus { kHidden, kReading, kMozc, kZenzPending, kZenz };
+enum class ConversionDisplayStatus {
+  kHidden,
+  kReading,
+  kMozc,
+  kZenzPending,
+  kZenz,
+  kZenzFallback,
+};
 
 inline ConversionDisplayStatus ResolveConversionDisplayStatus(
     const commands::Output& output) {
@@ -23,7 +30,9 @@ inline ConversionDisplayStatus ResolveConversionDisplayStatus(
     return ConversionDisplayStatus::kZenzPending;
   }
   if (output.zenz_live_correction_applied()) {
-    return ConversionDisplayStatus::kZenz;
+    return output.zenz_live_correction_fallback()
+               ? ConversionDisplayStatus::kZenzFallback
+               : ConversionDisplayStatus::kZenz;
   }
   if (output.live_conversion()) {
     return ConversionDisplayStatus::kMozc;
@@ -58,6 +67,7 @@ inline uint32_t ConversionStatusColor(
     case ConversionDisplayStatus::kMozc: return style.mozc_color();
     case ConversionDisplayStatus::kZenzPending: return style.zenz_pending_color();
     case ConversionDisplayStatus::kZenz: return style.zenz_color();
+    case ConversionDisplayStatus::kZenzFallback: return style.zenz_fallback_color();
     case ConversionDisplayStatus::kReading: return style.reading_color();
     case ConversionDisplayStatus::kHidden: return style.reading_color();
   }

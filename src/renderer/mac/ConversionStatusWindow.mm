@@ -43,15 +43,17 @@ NSString* Label(ConversionDisplayStatus status,
     switch (status) {
       case ConversionDisplayStatus::kMozc: return @"M";
       case ConversionDisplayStatus::kZenzPending: return @"…";
-      case ConversionDisplayStatus::kZenz: return @"Z";
+      case ConversionDisplayStatus::kZenz: return @"S";
+      case ConversionDisplayStatus::kZenzFallback: return @"G";
       case ConversionDisplayStatus::kReading: return @"あ";
       default: return @"";
     }
   }
   switch (status) {
     case ConversionDisplayStatus::kMozc: return @"Mozc";
-    case ConversionDisplayStatus::kZenzPending: return @"Zenz…";
-    case ConversionDisplayStatus::kZenz: return @"Zenz";
+    case ConversionDisplayStatus::kZenzPending: return @"Sara…";
+    case ConversionDisplayStatus::kZenz: return @"Sara";
+    case ConversionDisplayStatus::kZenzFallback: return @"GPT";
     case ConversionDisplayStatus::kReading: return @"入力中";
     default: return @"";
   }
@@ -116,6 +118,7 @@ NSString* Label(ConversionDisplayStatus status,
   if ([title_ length] > 0) {
     NSMutableParagraphStyle* paragraph = [[NSMutableParagraphStyle alloc] init];
     [paragraph setAlignment:NSTextAlignmentCenter];
+    [paragraph setLineBreakMode:NSLineBreakByClipping];
     NSDictionary* attributes = @{
       NSFontAttributeName: font_,
       NSForegroundColorAttributeName: foreground_,
@@ -154,8 +157,8 @@ NSString* Label(ConversionDisplayStatus status,
         NSRect dot = NSMakeRect(9, (r.size.height - 5) / 2, 5, 5);
         [[foreground_ colorWithAlphaComponent:0.85] setFill];
         [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
-        labelRect.origin.x += 17;
-        labelRect.size.width -= 20;
+        labelRect.origin.x += 18;
+        labelRect.size.width -= 24;
       }
       [title_ drawInRect:labelRect withAttributes:attributes];
     }
@@ -198,10 +201,11 @@ bool ConversionStatusWindow::Update(const commands::RendererCommand& command,
     NSDictionary* attrs = @{
       NSFontAttributeName: display_font,
     };
+    const NSSize text_size = [displayed_title sizeWithAttributes:attrs];
     const CGFloat padding = display_mode == config::Config::CONVERSION_STATUS_FULL_LABEL
-                                ? 28 : 16;
-    w = std::min<CGFloat>(360, std::max(w,
-        [displayed_title sizeWithAttributes:attrs].width + padding));
+                                ? 32 : 18;
+    w = std::min<CGFloat>(360, std::max(w, std::ceil(text_size.width) + padding));
+    h = std::min<CGFloat>(100, std::max(h, std::ceil(text_size.height) + 6));
   }
   if (vertical && style.shape() != config::Config::CONVERSION_STATUS_CIRCLE) {
     h = std::clamp<CGFloat>(style.width(), 12, 240);
@@ -226,6 +230,7 @@ bool ConversionStatusWindow::Update(const commands::RendererCommand& command,
         font:display_font vertical:vertical];
   ResizeWindow(static_cast<int32_t>(std::ceil(w)),
                static_cast<int32_t>(std::ceil(h)));
+  [view_ setNeedsDisplay:YES];
   RendererStyleHandler::WindowShadowStyle shadow;
   shadow.size = std::clamp(style.shadow_size(), 0u, 24u);
   shadow.opacity_percent = std::clamp(style.shadow_opacity_percent(), 0u, 100u);

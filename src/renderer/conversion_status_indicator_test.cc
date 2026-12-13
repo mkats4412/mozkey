@@ -116,6 +116,12 @@ TEST(ConversionStatusIndicatorTest, PendingHasPriorityOverApplied) {
   EXPECT_EQ(ResolveConversionDisplayStatus(out), ConversionDisplayStatus::kZenzPending);
   out.set_zenz_live_correction_pending(false);
   EXPECT_EQ(ResolveConversionDisplayStatus(out), ConversionDisplayStatus::kZenz);
+  out.set_zenz_live_correction_fallback(true);
+  EXPECT_EQ(ResolveConversionDisplayStatus(out),
+            ConversionDisplayStatus::kZenzFallback);
+  config::Config::ConversionStatusIndicatorStyle style;
+  EXPECT_EQ(ConversionStatusColor(ConversionDisplayStatus::kZenzFallback, style),
+            0xb85627u);
 }
 TEST(ConversionStatusIndicatorTest, AutoAboveCompositionWithoutRuby) {
   config::Config::ConversionStatusIndicatorStyle style;

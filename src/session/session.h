@@ -602,6 +602,7 @@ class Session {
   std::string zenz_live_mozc_value_;
   std::string zenz_live_context_class_;
   std::string zenz_live_left_context_;
+  bool zenz_live_fallback_ = false;
   commands::Preedit zenz_live_preedit_output_;
 
   // Reading/value spans that were proven by an earlier Mozc presentation and

@@ -8,9 +8,12 @@ as a proof that a malicious or compromised process cannot access the Internet.
 
 * Mozc dictionary, settings and learning remain local.
 * Mozc converter -> Zenz scorer: private per-user Unix-domain socket.
-* Zenz scorer -> packaged `llama-server`: `127.0.0.1` only, random port,
-  random API key; model is embedded in the PKG.
-* Zenz scorer, guard and worker must not establish nonloopback IPv4/IPv6 sockets.
+* Zenz scorer -> OpenAI-compatible inference backend: configurable two-stage
+  pipeline in `src/zenz_scorer/openai_http_client_mac.mm` (optional local
+  OpenAI-compatible endpoint + external HTTPS OpenAI-compatible fallback
+  using a Keychain-stored API key) or legacy `127.0.0.1` `llama-server`.
+* Core Mozc binaries (`MozcConverter`, `MozcRenderer`, `Mozc.app`) must not
+  establish nonloopback IPv4/IPv6 sockets.
 * Statistics reporting is disabled using the null stats implementation.
 * macOS Secure Event Input prevents acquisition of surrounding text. Application
   input fields that do not enable Secure Event Input remain a separate risk.

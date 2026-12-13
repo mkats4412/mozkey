@@ -17,6 +17,7 @@
 
 #include "zenz/zenz_unix_socket_path.h"
 #include "zenz_scorer/posix_runtime.h"
+#include "zenz_scorer/zenz_backend_config.h"
 
 #if defined(__linux__) && !defined(__ANDROID__)
 #include "zenz_scorer/linux_inference_threads.h"
@@ -109,7 +110,8 @@ mozc::zenz_scorer::PosixScorerRuntimeOptions LoadRuntimeOptions(
   // llama-server's global RAM cache causes memory growth during continuous IME
   // use. Request-level cache_prompt remains enabled for current-prefix reuse.
   options.llama_server.disable_global_prompt_cache = true;
-  options.n_predict = kDefaultNPredict;
+  options.backend_config = mozc::zenz_scorer::LoadZenzBackendConfig();
+  options.n_predict = options.backend_config.max_tokens;
   return options;
 }
 

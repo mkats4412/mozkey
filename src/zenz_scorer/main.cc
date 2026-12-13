@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -25,7 +26,9 @@
 #include <vector>
 
 #include "zenz/zenz_wire_protocol.h"
+#include "zenz_scorer/openai_http_client.h"
 #include "zenz_scorer/synchronous_io_deadline.h"
+#include "zenz_scorer/zenz_backend_config.h"
 
 #pragma comment(lib, "Advapi32.lib")
 #pragma comment(lib, "Bcrypt.lib")
@@ -93,6 +96,10 @@ struct Options {
   std::wstring host = kDefaultHost;
   std::string api_key;
   bool api_key_ok = false;
+
+  mozc::zenz_scorer::ZenzBackendConfig backend_config =
+      mozc::zenz_scorer::DefaultZenzBackendConfig();
+  std::shared_ptr<mozc::zenz_scorer::FallbackApiKeyProvider> key_provider;
 
   int ctx = kDefaultCtx;
   int threads = kDefaultThreads;
@@ -1660,6 +1667,81 @@ void HandleClient(HANDLE pipe, const Options& options, PipeDeadline deadline) {
   Debug(L"request gen=" + std::to_wstring(request_header.generation) +
         L" " + RedactedUtf8Bytes(L"prompt", prompt));
 
+  if (options.backend_config.mode ==
+      mozc::zenz_scorer::ScorerBackendMode::kOpenAi) {
+    using ::mozc::zenz_scorer::OpenAiHttpRequest;
+    using ::mozc::zenz_scorer::OpenAiHttpResponse;
+    using ::mozc::zenz_scorer::OpenAiHttpStatus;
+    using ::mozc::zenz_scorer::PostOpenAiChatCompletion;
+
+    OpenAiHttpResponse http_resp;
+    bool handled = false;
+    if (options.backend_config.primary.enabled &&
+        !options.backend_config.primary.endpoint.empty()) {
+      OpenAiHttpRequest primary_req;
+      primary_req.endpoint = options.backend_config.primary.endpoint;
+      primary_req.model = options.backend_config.primary.model;
+      primary_req.zenz_prompt = prompt;
+      primary_req.max_tokens = options.backend_config.max_tokens;
+      primary_req.timeout_msec = options.backend_config.primary.timeout_msec;
+      primary_req.max_output_chars = max_output_chars;
+      http_resp = PostOpenAiChatCompletion(primary_req);
+      if (http_resp.status == OpenAiHttpStatus::kOk &&
+          !http_resp.value.empty()) {
+        handled = true;
+      }
+    }
+
+    if (!handled) {
+      if (!options.backend_config.fallback.enabled ||
+          options.backend_config.fallback.endpoint.empty()) {
+        const DWORD latency = GetTickCount() - start;
+        SendResponse(pipe, request_header.generation, kZenzWireStatusError,
+                     latency, "", "no_enabled_openai_backend", deadline);
+        return;
+      }
+      std::string api_key;
+      if (options.key_provider != nullptr) {
+        if (const auto key = options.key_provider->GetApiKey();
+            key.has_value()) {
+          api_key = *key;
+        }
+      }
+      if (api_key.empty() &&
+          options.backend_config.fallback.endpoint.rfind("https://", 0) == 0) {
+        const DWORD latency = GetTickCount() - start;
+        SendResponse(pipe, request_header.generation, kZenzWireStatusError,
+                     latency, "", "fallback_missing_api_key", deadline);
+        return;
+      }
+      OpenAiHttpRequest fallback_req;
+      fallback_req.endpoint = options.backend_config.fallback.endpoint;
+      fallback_req.model = options.backend_config.fallback.model;
+      fallback_req.api_key = std::move(api_key);
+      fallback_req.zenz_prompt = prompt;
+      fallback_req.max_tokens = options.backend_config.max_tokens;
+      fallback_req.timeout_msec = options.backend_config.fallback.timeout_msec;
+      fallback_req.max_output_chars = max_output_chars;
+      http_resp = PostOpenAiChatCompletion(fallback_req);
+    }
+
+    const DWORD latency = GetTickCount() - start;
+    if (http_resp.status == OpenAiHttpStatus::kOk) {
+      Debug(L"response gen=" + std::to_wstring(request_header.generation) +
+            L" latency=" + std::to_wstring(latency) +
+            L" " + RedactedUtf8Bytes(L"value", http_resp.value));
+      SendResponse(pipe, request_header.generation, kZenzWireStatusOk, latency,
+                   http_resp.value, http_resp.debug, deadline);
+    } else if (http_resp.status == OpenAiHttpStatus::kTimeout) {
+      SendResponse(pipe, request_header.generation, kZenzWireStatusTimeout,
+                   latency, "", http_resp.debug, deadline);
+    } else {
+      SendResponse(pipe, request_header.generation, kZenzWireStatusError,
+                   latency, "", http_resp.debug, deadline);
+    }
+    return;
+  }
+
   std::string debug;
   int port = 0;
   if (!EnsureLlamaServerReadyWithinTimeout(
@@ -1728,9 +1810,14 @@ int RunServer(const Options& options) {
   Debug(L"api_key_bytes=" + std::to_wstring(options.api_key.size()));
   Debug(L"n_predict=" + std::to_wstring(options.n_predict));
 
-  // Start llama-server in the background. Never block Mozc's request path on
-  // model loading.
-  StartLlamaServerInBackground(options);
+  // Start llama-server in the background only in legacy llama_server mode.
+  if (options.backend_config.mode ==
+      mozc::zenz_scorer::ScorerBackendMode::kLlamaServer) {
+    StartLlamaServerInBackground(options);
+  } else if (options.key_provider != nullptr &&
+             options.backend_config.fallback.enabled) {
+    options.key_provider->GetApiKey(/*retry_if_empty=*/true);
+  }
 
   while (!g_shutdown_requested.load()) {
     PSECURITY_DESCRIPTOR sd = nullptr;
@@ -1834,7 +1921,12 @@ int wmain() {
     return 0;
   }
 
-  const Options options = LoadOptions();
+  Options options = LoadOptions();
+  options.backend_config = mozc::zenz_scorer::LoadZenzBackendConfig();
+  options.key_provider =
+      std::make_shared<mozc::zenz_scorer::FallbackApiKeyProvider>(
+          options.backend_config.keychain,
+          options.backend_config.fallback.api_key_env);
   const int result = RunServer(options);
 
   StopLlamaServer();

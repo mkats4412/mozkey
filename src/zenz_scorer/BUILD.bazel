@@ -3,6 +3,7 @@ load(
     "mozc_cc_binary",
     "mozc_cc_library",
     "mozc_cc_test",
+    "mozc_objc_library",
     "mozc_win32_resource_from_template",
 )
 
@@ -137,6 +138,109 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "zenz_backend_config",
+    srcs = ["zenz_backend_config.cc"],
+    hdrs = ["zenz_backend_config.h"],
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-framework",
+            "CoreFoundation",
+            "-framework",
+            "Security",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+mozc_cc_test(
+    name = "zenz_backend_config_test",
+    size = "small",
+    srcs = ["zenz_backend_config_test.cc"],
+    deps = [
+        ":zenz_backend_config",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_cc_library(
+    name = "openai_prompt_adapter",
+    srcs = ["openai_prompt_adapter.cc"],
+    hdrs = ["openai_prompt_adapter.h"],
+)
+
+mozc_cc_test(
+    name = "openai_prompt_adapter_test",
+    size = "small",
+    srcs = ["openai_prompt_adapter_test.cc"],
+    deps = [
+        ":openai_prompt_adapter",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_objc_library(
+    name = "openai_http_client_mac",
+    srcs = ["openai_http_client_mac.mm"],
+    hdrs = ["openai_http_client.h"],
+    sdk_frameworks = ["Foundation"],
+    deps = [":openai_prompt_adapter"],
+)
+
+mozc_cc_library(
+    name = "openai_http_client",
+    srcs = select({
+        "@platforms//os:linux": ["openai_http_client_linux.cc"],
+        "@platforms//os:windows": ["openai_http_client_win.cc"],
+        "//conditions:default": [],
+    }),
+    hdrs = ["openai_http_client.h"],
+    linkopts = select({
+        "@platforms//os:linux": ["-lcurl"],
+        "@platforms//os:windows": ["Winhttp.lib"],
+        "//conditions:default": [],
+    }),
+    deps = [":openai_prompt_adapter"] + select({
+        "@platforms//os:macos": [":openai_http_client_mac"],
+        "//conditions:default": [],
+    }),
+)
+
+mozc_cc_library(
+    name = "openai_backend",
+    srcs = ["openai_backend.cc"],
+    hdrs = ["openai_backend.h"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:macos": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":openai_http_client",
+        ":openai_prompt_adapter",
+        ":posix_server",
+        ":zenz_backend_config",
+        "//zenz:wire_protocol",
+    ],
+)
+
+mozc_cc_test(
+    name = "openai_backend_test",
+    size = "small",
+    srcs = ["openai_backend_test.cc"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:macos": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":openai_backend",
+        ":posix_server",
+        "//testing:gunit_main",
+        "//zenz:wire_protocol",
+    ],
+)
+
+mozc_cc_library(
     name = "posix_runtime",
     srcs = ["posix_runtime.cc"],
     hdrs = ["posix_runtime.h"],
@@ -148,7 +252,9 @@ mozc_cc_library(
     deps = [
         ":llama_backend",
         ":llama_server_process",
+        ":openai_backend",
         ":posix_server",
+        ":zenz_backend_config",
         "//zenz:wire_protocol",
     ],
 )
@@ -254,13 +360,19 @@ mozc_cc_binary(
         "@platforms//os:linux": [
             ":linux_inference_threads",
             ":posix_runtime",
+            ":zenz_backend_config",
             "//zenz:unix_socket_path",
         ],
         "@platforms//os:macos": [
             ":posix_runtime",
+            ":zenz_backend_config",
             "//zenz:unix_socket_path",
         ],
-        "@platforms//os:windows": [":mozc_zenz_scorer_resources"],
+        "@platforms//os:windows": [
+            ":mozc_zenz_scorer_resources",
+            ":openai_http_client",
+            ":zenz_backend_config",
+        ],
         "//conditions:default": [],
     }),
 )

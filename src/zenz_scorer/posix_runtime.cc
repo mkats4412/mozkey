@@ -10,6 +10,7 @@
 
 #include "zenz/zenz_wire_protocol.h"
 #include "zenz_scorer/llama_backend.h"
+#include "zenz_scorer/openai_backend.h"
 #include "zenz_scorer/posix_server.h"
 
 namespace mozc {
@@ -47,6 +48,35 @@ bool PosixScorerRuntime::Start(std::string* error) {
       options_.n_predict > kMaximumNPredict) {
     *error = "invalid_n_predict";
     return false;
+  }
+
+  if (options_.backend_config.mode == ScorerBackendMode::kOpenAi) {
+    primary_key_provider_ = std::make_shared<FallbackApiKeyProvider>(
+        KeychainConfig{"mozkey-zenz-primary", ""},
+        options_.backend_config.primary.api_key_env);
+    if (options_.backend_config.primary.enabled) {
+      primary_key_provider_->GetApiKey(/*retry_if_empty=*/true);
+    }
+
+    key_provider_ = std::make_shared<FallbackApiKeyProvider>(
+        options_.backend_config.keychain,
+        options_.backend_config.fallback.api_key_env);
+    if (options_.backend_config.fallback.enabled) {
+      key_provider_->GetApiKey(/*retry_if_empty=*/true);
+    }
+
+    PosixZenzBackend openai_backend = CreateOpenAiTwoStageBackend(
+        options_.backend_config, key_provider_, PostOpenAiChatCompletion,
+        primary_key_provider_);
+    server_ = std::make_unique<PosixZenzScorerServer>(
+        options_.socket_path, std::move(openai_backend));
+    if (!server_->Start(error)) {
+      server_.reset();
+      primary_key_provider_.reset();
+      key_provider_.reset();
+      return false;
+    }
+    return true;
   }
 
   if (!llama_process_.Start(error)) {
@@ -88,7 +118,8 @@ bool PosixScorerRuntime::ServeOne(int timeout_msec, std::string* error) {
     *error = "not_started";
     return false;
   }
-  if (!llama_process_.running()) {
+  if (options_.backend_config.mode == ScorerBackendMode::kLlamaServer &&
+      !llama_process_.running()) {
     *error = "llama_server_exited";
     return false;
   }
@@ -99,11 +130,19 @@ void PosixScorerRuntime::Stop() {
   // Remove the public-facing socket before stopping the child so no new
   // requests can enter while the localhost backend is shutting down.
   server_.reset();
+  primary_key_provider_.reset();
+  key_provider_.reset();
   llama_process_.Stop();
 }
 
 bool PosixScorerRuntime::running() {
-  return server_ != nullptr && llama_process_.running();
+  if (server_ == nullptr) {
+    return false;
+  }
+  if (options_.backend_config.mode == ScorerBackendMode::kOpenAi) {
+    return true;
+  }
+  return llama_process_.running();
 }
 
 }  // namespace zenz_scorer

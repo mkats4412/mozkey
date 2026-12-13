@@ -29,6 +29,14 @@ INET_ALLOWED = {
     "src/zenz_scorer/llama_server_process.cc",
     "src/zenz_scorer/llama_http_client.cc",
 }
+# Narrow exception for the Zenz scorer's OpenAI-compatible HTTPS client
+# (configured primary/fallback endpoints). Other runtime sources must not use
+# network client APIs.
+OPENAI_CLIENT_ALLOWED = {
+    "src/zenz_scorer/openai_http_client_mac.mm",
+    "src/zenz_scorer/openai_http_client_linux.cc",
+    "src/zenz_scorer/openai_http_client_win.cc",
+}
 # main.cc is the Windows-only entry point. macOS uses main_posix.cc.
 # The Bazel source mapping below is checked fail-closed to prevent this explicit
 # exclusion from silently becoming unsafe after a platform mapping change.
@@ -114,6 +122,8 @@ def check_source(root: Path) -> tuple[list[str], int]:
             files += 1
             source = path.read_text(encoding="utf-8", errors="replace")
             for label, rule in FORBIDDEN.items():
+                if label == "network session" and rel in OPENAI_CLIENT_ALLOWED:
+                    continue
                 for match in rule.finditer(source):
                     line = source.count("\n", 0, match.start()) + 1
                     violations.append(f"{rel}:{line}: forbidden {label}: {match.group(0)}")

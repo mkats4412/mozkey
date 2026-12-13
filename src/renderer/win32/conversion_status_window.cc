@@ -114,15 +114,17 @@ std::wstring StatusText(ConversionDisplayStatus state,
     switch (state) {
       case ConversionDisplayStatus::kMozc: return L"M";
       case ConversionDisplayStatus::kZenzPending: return L"…";
-      case ConversionDisplayStatus::kZenz: return L"Z";
+      case ConversionDisplayStatus::kZenz: return L"S";
+      case ConversionDisplayStatus::kZenzFallback: return L"G";
       case ConversionDisplayStatus::kReading: return L"あ";
       default: return L"";
     }
   }
   switch (state) {
     case ConversionDisplayStatus::kMozc: return L"Mozc";
-    case ConversionDisplayStatus::kZenzPending: return L"Zenz…";
-    case ConversionDisplayStatus::kZenz: return L"Zenz";
+    case ConversionDisplayStatus::kZenzPending: return L"Sara…";
+    case ConversionDisplayStatus::kZenz: return L"Sara";
+    case ConversionDisplayStatus::kZenzFallback: return L"GPT";
     case ConversionDisplayStatus::kReading: return L"入力中";
     default: return L"";
   }
@@ -155,7 +157,7 @@ int RecommendedWidth(HWND hwnd, uint32_t dpi, int height,
   ::ReleaseDC(hwnd, dc);
   if (!measured_ok) return minimum;
   const int padding = style.label() == config::Config::CONVERSION_STATUS_FULL_LABEL
-                          ? 28 : 16;
+                          ? 32 : 18;
   return std::clamp(std::max(minimum, static_cast<int>(measured.cx) +
       ::MulDiv(padding, static_cast<int>(dpi), 96)), 12, 360);
 }

@@ -157,8 +157,11 @@ The rules target Mozc executable files such as:
 - mozc_renderer.exe
 - mozc_broker.exe
 - mozc_cache_service.exe
-- mozc_zenz_scorer.exe
 - llama-server.exe
+
+Note: `mozc_zenz_scorer.exe` is excluded from the outbound block rule so that
+user-configured OpenAI-compatible HTTPS fallback inference can operate when
+enabled.
 
 The rules are outbound-only. They are removed during uninstall. Firewall rule
 creation and removal are best-effort operations; installation and uninstall do
