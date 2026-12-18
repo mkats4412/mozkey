@@ -112,9 +112,34 @@ std::vector<std::string> ExtractAlphabetRuns(absl::string_view value) {
   return runs;
 }
 
+bool IsStrayLowercaseRomajiFragment(absl::string_view token) {
+  if (token.empty()) {
+    return false;
+  }
+  size_t char_count = 0;
+  for (ConstChar32Iterator iter(token); !iter.Done(); iter.Next()) {
+    const char32_t cp = iter.Get();
+    const bool is_lower_ascii = ('a' <= cp && cp <= 'z');
+    const bool is_lower_fullwidth = (0xFF41u <= cp && cp <= 0xFF5Au);
+    if (!is_lower_ascii && !is_lower_fullwidth) {
+      return false;
+    }
+    ++char_count;
+    if (char_count > 2) {
+      return false;
+    }
+  }
+  return char_count > 0;
+}
+
 bool StringMultisetsMatch(const std::vector<std::string>& baseline_values,
-                          const std::vector<std::string>& candidate_values) {
-  if (baseline_values.size() != candidate_values.size()) {
+                          const std::vector<std::string>& candidate_values,
+                          const bool allow_romaji_typo_removal) {
+  if (!allow_romaji_typo_removal &&
+      baseline_values.size() != candidate_values.size()) {
+    return false;
+  }
+  if (candidate_values.size() > baseline_values.size()) {
     return false;
   }
 
@@ -133,13 +158,24 @@ bool StringMultisetsMatch(const std::vector<std::string>& baseline_values,
       return false;
     }
   }
+
+  if (!allow_romaji_typo_removal) {
+    return true;
+  }
+
+  for (size_t i = 0; i < baseline_values.size(); ++i) {
+    if (!consumed[i] && !IsStrayLowercaseRomajiFragment(baseline_values[i])) {
+      return false;
+    }
+  }
   return true;
 }
 
 }  // namespace
 
 ZenzOrthographyDecision ZenzOrthographyPolicy::Evaluate(
-    absl::string_view mozc_value, absl::string_view candidate_value) const {
+    absl::string_view mozc_value, absl::string_view candidate_value,
+    const bool allow_romaji_typo_removal) const {
   if (!Util::IsValidUtf8(mozc_value) || !Util::IsValidUtf8(candidate_value)) {
     ZenzOrthographyDecision decision;
     decision.allow = false;
@@ -154,7 +190,8 @@ ZenzOrthographyDecision ZenzOrthographyPolicy::Evaluate(
   const std::vector<std::string> candidate_runs =
       ExtractAlphabetRuns(candidate_value);
   const std::vector<std::string> baseline_runs = ExtractAlphabetRuns(mozc_value);
-  if (!StringMultisetsMatch(baseline_runs, candidate_runs)) {
+  if (!StringMultisetsMatch(baseline_runs, candidate_runs,
+                            allow_romaji_typo_removal)) {
     ZenzOrthographyDecision decision;
     decision.allow = false;
     decision.reason = "alphabetic_surface_changed";
@@ -165,7 +202,8 @@ ZenzOrthographyDecision ZenzOrthographyPolicy::Evaluate(
       ExtractAsciiTechnicalTokens(mozc_value);
   const std::vector<std::string> candidate_tokens =
       ExtractAsciiTechnicalTokens(candidate_value);
-  if (!StringMultisetsMatch(baseline_tokens, candidate_tokens)) {
+  if (!StringMultisetsMatch(baseline_tokens, candidate_tokens,
+                            allow_romaji_typo_removal)) {
     ZenzOrthographyDecision decision;
     decision.allow = false;
     decision.reason = "technical_token_surface_changed";

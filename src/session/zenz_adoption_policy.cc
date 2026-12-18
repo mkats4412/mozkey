@@ -1489,67 +1489,88 @@ ZenzAdoptionResult ZenzAdoptionPolicy::Decide(
   }
 
   bool orthography_repaired = false;
-  const bool baseline_segments_match = BaselineSegmentsMatchAdoptionInput(
-      input.baseline_segments, input.key, input.mozc_value);
-  if (baseline_segments_match) {
-    const ZenzSegmentProjection projection = ProjectZenzValueToMozcSegments(
-        input.baseline_segments, input.key, adopted_value);
-
-    if (projection.success) {
-      std::string orthography_repaired_value;
-      for (const ZenzProjectedSegment& segment : projection.segments) {
-        if (!segment.changed) {
-          orthography_repaired_value.append(segment.zenz_value);
-          continue;
+  if (input.allow_manual_orthographic_transitions) {
+    auto is_valid_utf8 = [](absl::string_view text) {
+      size_t i = 0;
+      char32_t cp = 0;
+      while (i < text.size()) {
+        if (!DecodeUtf8Char(text, &i, &cp)) {
+          return false;
         }
+      }
+      return true;
+    };
+    if (!is_valid_utf8(input.mozc_value) || !is_valid_utf8(adopted_value)) {
+      ZenzAdoptionResult result;
+      result.action = ZenzAdoptionResult::Action::kReject;
+      result.value = std::string(input.mozc_value);
+      result.reason = "invalid_utf8";
+      return result;
+    }
+  } else {
+    const bool baseline_segments_match = BaselineSegmentsMatchAdoptionInput(
+        input.baseline_segments, input.key, input.mozc_value);
+    if (baseline_segments_match) {
+      const ZenzSegmentProjection projection = ProjectZenzValueToMozcSegments(
+          input.baseline_segments, input.key, adopted_value);
 
+      if (projection.success) {
+        std::string orthography_repaired_value;
+        for (const ZenzProjectedSegment& segment : projection.segments) {
+          if (!segment.changed) {
+            orthography_repaired_value.append(segment.zenz_value);
+            continue;
+          }
+
+          const ZenzOrthographyDecision decision = orthography_policy_.Evaluate(
+              segment.mozc_value, segment.zenz_value,
+              input.allow_romaji_typo_removal);
+          if (decision.allow) {
+            orthography_repaired_value.append(segment.zenz_value);
+            continue;
+          }
+
+          // An unresolved multi-segment aggregate proves only the outer span;
+          // it does not identify which original Mozc segment owns the unsafe
+          // orthographic transition.  Repairing the whole aggregate back to the
+          // Mozc baseline would report an accepted Zenz result even though none
+          // of that ambiguous rewrite was adopted.  Fail closed instead.  Known
+          // one-segment boundaries may still be repaired locally below.
+          if (!segment.boundary_known) {
+            ZenzAdoptionResult result;
+            result.action = ZenzAdoptionResult::Action::kReject;
+            result.value = std::string(input.mozc_value);
+            result.reason = "orthographic_transition_projection_failed";
+            return result;
+          }
+
+          orthography_repaired_value.append(segment.mozc_value);
+          orthography_repaired = true;
+        }
+        adopted_value = std::move(orthography_repaired_value);
+      } else {
         const ZenzOrthographyDecision decision = orthography_policy_.Evaluate(
-            segment.mozc_value, segment.zenz_value);
-        if (decision.allow) {
-          orthography_repaired_value.append(segment.zenz_value);
-          continue;
-        }
-
-        // An unresolved multi-segment aggregate proves only the outer span;
-        // it does not identify which original Mozc segment owns the unsafe
-        // orthographic transition.  Repairing the whole aggregate back to the
-        // Mozc baseline would report an accepted Zenz result even though none
-        // of that ambiguous rewrite was adopted.  Fail closed instead.  Known
-        // one-segment boundaries may still be repaired locally below.
-        if (!segment.boundary_known) {
+            input.mozc_value, adopted_value, input.allow_romaji_typo_removal);
+        if (!decision.allow) {
           ZenzAdoptionResult result;
           result.action = ZenzAdoptionResult::Action::kReject;
           result.value = std::string(input.mozc_value);
           result.reason = "orthographic_transition_projection_failed";
           return result;
         }
-
-        orthography_repaired_value.append(segment.mozc_value);
-        orthography_repaired = true;
       }
-      adopted_value = std::move(orthography_repaired_value);
     } else {
-      const ZenzOrthographyDecision decision =
-          orthography_policy_.Evaluate(input.mozc_value, adopted_value);
+      const ZenzOrthographyDecision decision = orthography_policy_.Evaluate(
+          input.mozc_value, adopted_value, input.allow_romaji_typo_removal);
       if (!decision.allow) {
         ZenzAdoptionResult result;
         result.action = ZenzAdoptionResult::Action::kReject;
         result.value = std::string(input.mozc_value);
-        result.reason = "orthographic_transition_projection_failed";
+        result.reason = input.baseline_segments.empty()
+                            ? "orthographic_transition_missing_baseline_segments"
+                            : "orthographic_transition_stale_baseline_segments";
         return result;
       }
-    }
-  } else {
-    const ZenzOrthographyDecision decision =
-        orthography_policy_.Evaluate(input.mozc_value, adopted_value);
-    if (!decision.allow) {
-      ZenzAdoptionResult result;
-      result.action = ZenzAdoptionResult::Action::kReject;
-      result.value = std::string(input.mozc_value);
-      result.reason = input.baseline_segments.empty()
-                          ? "orthographic_transition_missing_baseline_segments"
-                          : "orthographic_transition_stale_baseline_segments";
-      return result;
     }
   }
 
@@ -1578,8 +1599,42 @@ ZenzAdoptionResult ZenzAdoptionPolicy::Decide(
   // Reject a clear deletion from the full Mozc surface even when Japanese-
   // only rewrites pass the orthography checks.  Check the final repaired value
   // so that repair cannot accidentally reintroduce a truncated phrase.
+  // When manual romaji-typo removal is active, stripping only a 1-2 char
+  // stray lowercase romaji prefix/suffix (e.g. "ファインチューニングr" ->
+  // "ファインチューニング") is not a phrase truncation.
+  auto is_edge_romaji_typo_removal = [](absl::string_view mozc_value,
+                                        absl::string_view candidate_value) {
+    absl::string_view removed;
+    if (absl::StartsWith(mozc_value, candidate_value)) {
+      removed = mozc_value.substr(candidate_value.size());
+    } else if (absl::EndsWith(mozc_value, candidate_value)) {
+      removed = mozc_value.substr(0, mozc_value.size() - candidate_value.size());
+    } else {
+      return false;
+    }
+    size_t char_count = 0;
+    size_t i = 0;
+    while (i < removed.size()) {
+      char32_t cp = 0;
+      if (!DecodeUtf8Char(removed, &i, &cp)) {
+        return false;
+      }
+      const bool is_lower_ascii = ('a' <= cp && cp <= 'z');
+      const bool is_lower_fullwidth = (0xFF41u <= cp && cp <= 0xFF5Au);
+      if (!is_lower_ascii && !is_lower_fullwidth) {
+        return false;
+      }
+      ++char_count;
+      if (char_count > 2) {
+        return false;
+      }
+    }
+    return char_count > 0;
+  };
   if (ZenzOutputValidator::IsObviousSurfaceTruncation(input.mozc_value,
-                                                     adopted_value)) {
+                                                     adopted_value) &&
+      !(input.allow_romaji_typo_removal &&
+        is_edge_romaji_typo_removal(input.mozc_value, adopted_value))) {
     ZenzAdoptionResult result;
     result.action = ZenzAdoptionResult::Action::kReject;
     result.value = std::string(input.mozc_value);

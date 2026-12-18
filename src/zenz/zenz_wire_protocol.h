@@ -17,6 +17,8 @@ inline constexpr uint32_t kZenzWireMagic = 0x315A4E5A;  // "ZNZ1"
 inline constexpr uint16_t kZenzWireVersion = 1;
 inline constexpr uint16_t kZenzWireKindRequest = 1;
 inline constexpr uint16_t kZenzWireKindResponse = 2;
+inline constexpr uint16_t kZenzWireKindManualRequest = 3;
+inline constexpr uint16_t kZenzWireKindTranslateToEnglishRequest = 4;
 
 inline constexpr uint32_t kZenzWireStatusOk = 0;
 inline constexpr uint32_t kZenzWireStatusError = 1;

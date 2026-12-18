@@ -8,10 +8,11 @@ as a proof that a malicious or compromised process cannot access the Internet.
 
 * Mozc dictionary, settings and learning remain local.
 * Mozc converter -> Zenz scorer: private per-user Unix-domain socket.
-* Zenz scorer -> OpenAI-compatible inference backend: configurable two-stage
-  pipeline in `src/zenz_scorer/openai_http_client_mac.mm` (optional local
-  OpenAI-compatible endpoint + external HTTPS OpenAI-compatible fallback
-  using a Keychain-stored API key) or legacy `127.0.0.1` `llama-server`.
+* Zenz scorer -> packaged `llama-server`: `127.0.0.1` only, random port,
+  random API key; model is embedded in the PKG (used for normal live
+  correction).
+* Zenz scorer -> Sarashina HTTPS endpoint: used only on explicit manual
+  correction (`Ctrl+F10`) or English conversion (`Ctrl+F9`) via `src/zenz_scorer/openai_http_client_mac.mm`.
 * Core Mozc binaries (`MozcConverter`, `MozcRenderer`, `Mozc.app`) must not
   establish nonloopback IPv4/IPv6 sockets.
 * Statistics reporting is disabled using the null stats implementation.

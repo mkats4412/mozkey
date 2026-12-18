@@ -152,7 +152,8 @@ CommandSequenceEditorDialog::CommandSequenceEditorDialog(
       if ((i == 0 && raw.startsWith(QStringLiteral("Delay("))) ||
           (i + 1 < sequence_list_->count() &&
            (raw == QStringLiteral("ForceZenzLiveCorrection") ||
-            raw == QStringLiteral("ForceZenzLiveCorrectionWithoutFeedback")))) {
+            raw == QStringLiteral("ForceZenzLiveCorrectionWithoutFeedback") ||
+            raw == QStringLiteral("ForceZenzTranslateToEnglish")))) {
         QMessageBox::warning(
             this,
             QCoreApplication::translate("mozc::gui::KeyMapEditorDialog",

@@ -37,6 +37,8 @@ struct ZenzLiveRequest {
   std::string pipe_name;
   uint32_t timeout_msec = 180;
   uint32_t max_output_chars = 128;
+  bool forced = false;
+  bool translate_to_english = false;
 
   absl::Time issued_at;
 };

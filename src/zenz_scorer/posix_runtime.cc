@@ -53,14 +53,15 @@ bool PosixScorerRuntime::Start(std::string* error) {
   if (options_.backend_config.mode == ScorerBackendMode::kOpenAi) {
     primary_key_provider_ = std::make_shared<FallbackApiKeyProvider>(
         KeychainConfig{"mozkey-zenz-primary", ""},
-        options_.backend_config.primary.api_key_env);
-    if (options_.backend_config.primary.enabled) {
+        options_.backend_config.primary.api_key_env, "sarashina");
+    if (options_.backend_config.primary.enabled ||
+        options_.backend_config.manual.enabled) {
       primary_key_provider_->GetApiKey(/*retry_if_empty=*/true);
     }
 
     key_provider_ = std::make_shared<FallbackApiKeyProvider>(
         options_.backend_config.keychain,
-        options_.backend_config.fallback.api_key_env);
+        options_.backend_config.fallback.api_key_env, "openai");
     if (options_.backend_config.fallback.enabled) {
       key_provider_->GetApiKey(/*retry_if_empty=*/true);
     }
@@ -79,22 +80,50 @@ bool PosixScorerRuntime::Start(std::string* error) {
     return true;
   }
 
-  if (!llama_process_.Start(error)) {
-    return false;
+  const bool manual_configured =
+      options_.backend_config.manual.enabled &&
+      !options_.backend_config.manual.endpoint.empty();
+
+  std::string llama_error;
+  llama_started_ = llama_process_.Start(&llama_error);
+  if (!llama_started_) {
+    if (!manual_configured) {
+      *error = std::move(llama_error);
+      return false;
+    }
+    llama_process_.Stop();
   }
 
-  LlamaBackendOptions backend_options;
-  backend_options.port = llama_process_.port();
-  backend_options.api_key = llama_process_.api_key();
-  backend_options.n_predict = options_.n_predict;
-  PosixZenzBackend http_backend =
-      CreateLlamaHttpBackend(std::move(backend_options));
+  PosixZenzBackend manual_backend;
+  if (manual_configured) {
+    primary_key_provider_ = std::make_shared<FallbackApiKeyProvider>(
+        KeychainConfig{"mozkey-zenz-primary", ""},
+        options_.backend_config.manual.api_key_env, "sarashina");
+    primary_key_provider_->GetApiKey(/*retry_if_empty=*/true);
+    manual_backend = CreateOpenAiTwoStageBackend(
+        options_.backend_config, /*key_provider=*/nullptr,
+        PostOpenAiChatCompletion, primary_key_provider_);
+  }
+
+  PosixZenzBackend http_backend;
+  if (llama_started_) {
+    LlamaBackendOptions backend_options;
+    backend_options.port = llama_process_.port();
+    backend_options.api_key = llama_process_.api_key();
+    backend_options.n_predict = options_.n_predict;
+    http_backend = CreateLlamaHttpBackend(std::move(backend_options));
+  }
 
   server_ = std::make_unique<PosixZenzScorerServer>(
       options_.socket_path,
-      [this, http_backend = std::move(http_backend)](
+      [this, http_backend = std::move(http_backend),
+       manual_backend = std::move(manual_backend)](
           const PosixZenzRequest& request) mutable -> PosixZenzResponse {
-        if (!llama_process_.running()) {
+        if ((request.manual || request.translate_to_english) &&
+            manual_backend) {
+          return manual_backend(request);
+        }
+        if (!llama_started_ || !http_backend || !llama_process_.running()) {
           return ChildUnavailableResponse();
         }
         return http_backend(request);
@@ -102,7 +131,9 @@ bool PosixScorerRuntime::Start(std::string* error) {
 
   if (!server_->Start(error)) {
     server_.reset();
+    primary_key_provider_.reset();
     llama_process_.Stop();
+    llama_started_ = false;
     return false;
   }
   return true;
@@ -119,7 +150,7 @@ bool PosixScorerRuntime::ServeOne(int timeout_msec, std::string* error) {
     return false;
   }
   if (options_.backend_config.mode == ScorerBackendMode::kLlamaServer &&
-      !llama_process_.running()) {
+      llama_started_ && !llama_process_.running()) {
     *error = "llama_server_exited";
     return false;
   }
@@ -133,6 +164,7 @@ void PosixScorerRuntime::Stop() {
   primary_key_provider_.reset();
   key_provider_.reset();
   llama_process_.Stop();
+  llama_started_ = false;
 }
 
 bool PosixScorerRuntime::running() {
@@ -142,7 +174,7 @@ bool PosixScorerRuntime::running() {
   if (options_.backend_config.mode == ScorerBackendMode::kOpenAi) {
     return true;
   }
-  return llama_process_.running();
+  return !llama_started_ || llama_process_.running();
 }
 
 }  // namespace zenz_scorer

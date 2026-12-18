@@ -550,6 +550,7 @@ bool Client::GetConfig(config::Config *config) {
 
   config->Clear();
   *config = output.config();
+  direct_mode_keys_ = KeyInfoUtil::ExtractSortedDirectModeKeys(*config);
   return true;
 }
 

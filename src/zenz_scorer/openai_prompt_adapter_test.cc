@@ -75,6 +75,66 @@ TEST(OpenAiPromptAdapterTest, StripsCodeFenceFromContent) {
   EXPECT_EQ(out, "資料");
 }
 
+TEST(OpenAiPromptAdapterTest, StripsThinkBlockAndAllowsLargeMaxTokens) {
+  const std::string prompt =
+      "\xEE\xB8\x80" "キョウハイイテンキデス" "\xEE\xB8\x81";
+  const std::string body = BuildChatCompletionsRequestJson(
+      "sarashina3.2-mini-thinking", prompt, 1024, true);
+  EXPECT_NE(body.find("\"max_completion_tokens\":1024"), std::string::npos);
+
+  constexpr const char* kResponse = R"({
+    "choices": [
+      {
+        "message": {
+          "role": "assistant",
+          "content": "<think>\n文脈を確認します。\n変換候補を検討。\n</think>\n今日はいい天気です"
+        }
+      }
+    ]
+  })";
+  std::string out;
+  ASSERT_TRUE(ExtractChatCompletionsContent(kResponse, 64, &out));
+  EXPECT_EQ(out, "今日はいい天気です");
+}
+
+TEST(OpenAiPromptAdapterTest, UsesTypoAndOmissionProofreadingPromptForManual) {
+  const std::string prompt =
+      "\xEE\xB8\x80" "キョウハイイテキデス" "\xEE\xB8\x81";
+
+  const std::string live_body = BuildChatCompletionsRequestJson(
+      "sarashina3-nano", prompt, 64, true, /*manual_correction=*/false);
+  EXPECT_NE(live_body.find("ライブ文脈変換エンジン"), std::string::npos);
+  EXPECT_EQ(live_body.find("脱字"), std::string::npos);
+  EXPECT_EQ(live_body.find("\"reasoning_effort\""), std::string::npos);
+
+  const std::string manual_body = BuildChatCompletionsRequestJson(
+      "sarashina3.2-mini-thinking", prompt, 2048, true,
+      /*manual_correction=*/true);
+  EXPECT_NE(manual_body.find("確定前センテンス補正エンジン"),
+            std::string::npos);
+  EXPECT_NE(manual_body.find("\"reasoning_effort\":\"low\""),
+            std::string::npos);
+  EXPECT_NE(manual_body.find("\"max_completion_tokens\":2048"),
+            std::string::npos);
+  EXPECT_NE(manual_body.find("脱字"), std::string::npos);
+  EXPECT_NE(manual_body.find("誤字"), std::string::npos);
+
+  const std::string translate_prompt =
+      "\xEE\xB8\x80" "あすは登山に行きます" "\xEE\xB8\x81";
+  const std::string translate_body = BuildChatCompletionsRequestJson(
+      "sarashina3.2-mini-thinking", translate_prompt, 2048, true,
+      /*manual_correction=*/true, /*translate_to_english=*/true);
+  EXPECT_NE(translate_body.find("英語化エンジン"), std::string::npos);
+  EXPECT_NE(translate_body.find("入力: あすは登山に行きます"),
+            std::string::npos);
+  EXPECT_EQ(translate_body.find("読み: "), std::string::npos);
+  EXPECT_NE(translate_body.find("\"reasoning_effort\":\"low\""),
+            std::string::npos);
+  EXPECT_NE(manual_body.find("意味が通らない"), std::string::npos);
+  EXPECT_NE(manual_body.find("長音"), std::string::npos);
+  EXPECT_NE(manual_body.find("キョウハイイテキデス"), std::string::npos);
+}
+
 }  // namespace
 }  // namespace zenz_scorer
 }  // namespace mozc

@@ -953,8 +953,13 @@ ZenzValidationResult ZenzOutputValidator::Validate(
   }
 
   // Conservative length guard. Japanese conversion can shrink/expand, but not
-  // arbitrarily.
-  if (value_len > key_len * 3 + 8) {
+  // arbitrarily. Explicit Japanese-to-English conversion (Ctrl+F9) expands
+  // significantly more in character count than Japanese conversion.
+  const size_t max_allowed_len =
+      input.allow_english_translation
+          ? std::max<size_t>(key_len, Util::CharsLen(input.mozc_value)) * 8 + 32
+          : key_len * 3 + 8;
+  if (value_len > max_allowed_len) {
     return Reject("too_long_value");
   }
 
@@ -962,7 +967,11 @@ ZenzValidationResult ZenzOutputValidator::Validate(
     return Reject("url_or_email");
   }
 
-  if (LooksLikeSecret(input.zenz_value)) {
+  // Whole-string 80%+ ASCII ratio in LooksLikeSecret() is designed for
+  // Japanese output and false-positives on ordinary English sentences (e.g.
+  // "I am going mountain climbing tomorrow."). Per-token secret/token/URL
+  // privacy checks still run via EvaluateZenzLiveValuePrivacy().
+  if (!input.allow_english_translation && LooksLikeSecret(input.zenz_value)) {
     return Reject("secret_like");
   }
 

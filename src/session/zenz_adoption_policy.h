@@ -144,6 +144,12 @@ struct ZenzAdoptionInput {
   absl::string_view zenz_value;
   std::vector<ProtectedConversionSpan> protected_spans;
   std::vector<ZenzBaselineSegment> baseline_segments;
+  bool allow_romaji_typo_removal = false;
+  // Explicit manual full-sentence correction (Ctrl+F10) is user-invoked on
+  // preedit text and may legitimately introduce or normalize Latin/acronym
+  // orthography (e.g. "エーアイ" -> "AI", "ギットハブ" -> "GitHub") that
+  // automatic live conversion treats as an orthographic invariant.
+  bool allow_manual_orthographic_transitions = false;
 };
 
 struct ZenzAdoptionResult {

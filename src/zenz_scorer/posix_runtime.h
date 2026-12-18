@@ -47,6 +47,7 @@ class PosixScorerRuntime final {
  private:
   PosixScorerRuntimeOptions options_;
   LlamaServerProcess llama_process_;
+  bool llama_started_ = false;
   std::shared_ptr<FallbackApiKeyProvider> primary_key_provider_;
   std::shared_ptr<FallbackApiKeyProvider> key_provider_;
   std::unique_ptr<PosixZenzScorerServer> server_;

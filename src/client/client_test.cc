@@ -696,6 +696,30 @@ TEST_F(ClientTest, IsDirectModeCommandCustomTest) {
   }
 }
 
+TEST_F(ClientTest, GetConfigRefreshesDirectModeCommands) {
+  const int mock_id = 124;
+  EXPECT_TRUE(SetupConnection(mock_id));
+
+  commands::KeyEvent ctrl_f4;
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl F4", &ctrl_f4));
+  EXPECT_FALSE(client_->IsDirectModeCommand(ctrl_f4));
+
+  config::Config updated_config = config::ConfigHandler::DefaultConfig();
+  updated_config.set_session_keymap(config::Config::CUSTOM);
+  updated_config.set_custom_keymap_table(
+      "status\tkey\tcommand\n"
+      "DirectInput\tCtrl F4\tLaunchWordRegisterDialog\n");
+
+  commands::Output mock_output;
+  mock_output.set_id(mock_id);
+  *mock_output.mutable_config() = updated_config;
+  SetMockOutput(mock_output);
+
+  config::Config fetched;
+  ASSERT_TRUE(client_->GetConfig(&fetched));
+  EXPECT_TRUE(client_->IsDirectModeCommand(ctrl_f4));
+}
+
 TEST_F(ClientTest, SetConfig) {
   const int mock_id = 0;
   EXPECT_TRUE(SetupConnection(mock_id));

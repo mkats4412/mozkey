@@ -31,12 +31,14 @@
 
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
+#include <CoreFoundation/CoreFoundation.h>
 #import <InputMethodKit/IMKInputController.h>
 #import <InputMethodKit/IMKServer.h>
 
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -81,6 +83,63 @@ using mozc::commands::SessionCommand;
 using mozc::config::Config;
 // less<> is necessary to compare between std::string and absl::string_view.
 using SetOfString = std::set<std::string, std::less<>>;
+
+namespace {
+
+NSString *FormatManualZenzErrorMessage(const std::string &reason) {
+  NSString *summary = @"手動全文補正（Ctrl+F10）に失敗しました。";
+  if (reason.find("manual_missing_api_key") != std::string::npos) {
+    summary = @"Sarashina の API キーが見つかりません。\n"
+              @"キーチェーン（mozkey-zenz-primary）、環境変数 "
+              @"MOZKEY_SARASHINA_API_KEY、または ~/.voiceime/api_keys.json "
+              @"を確認してください。";
+  } else if (reason.find("socket_startup_timeout") != std::string::npos ||
+             reason.find("scorer_launch_failed") != std::string::npos) {
+    summary = @"補正バックエンド（mozc_zenz_scorer）の起動に失敗しました。";
+  } else if (reason.find("timeout") != std::string::npos) {
+    summary = @"Sarashina API へのリクエストがタイムアウトしました。";
+  } else if (reason.find("blocked_halfwidth_input") != std::string::npos ||
+             reason.find("input_not_eligible") != std::string::npos) {
+    summary = @"半角文字・数字などが含まれるため、プライバシー保護のため"
+              @"送信をスキップしました。";
+  } else if (reason.find("http_401") != std::string::npos ||
+             reason.find("http_403") != std::string::npos) {
+    summary = @"Sarashina API の認証に失敗しました。API キーを確認してください。";
+  } else if (reason.find("http_429") != std::string::npos) {
+    summary = @"Sarashina API のレート制限に達しました。"
+              @"しばらく待ってから再試行してください。";
+  }
+  NSString *code = [NSString stringWithUTF8String:reason.c_str()];
+  if (code == nil || [code length] == 0) {
+    return summary;
+  }
+  return [NSString stringWithFormat:@"%@\n\n理由: %@", summary, code];
+}
+
+void ShowManualZenzErrorDialogAsync(const std::string &reason) {
+  // Never pop up interactive OS dialogs during automated test runs.
+  if (std::getenv("TEST_TMPDIR") != nullptr) {
+    return;
+  }
+  static std::atomic<bool> g_dialog_visible{false};
+  bool expected = false;
+  if (!g_dialog_visible.compare_exchange_strong(expected, true)) {
+    return;
+  }
+  NSString *message = FormatManualZenzErrorMessage(reason);
+  dispatch_async(
+      dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        CFUserNotificationDisplayNotice(
+            /*timeout=*/0, kCFUserNotificationCautionAlertLevel,
+            /*iconURL=*/nullptr, /*soundURL=*/nullptr,
+            /*localizationURL=*/nullptr,
+            CFSTR("Mozkey 手動全文補正エラー"),
+            (__bridge CFStringRef)message, CFSTR("OK"));
+        g_dialog_visible.store(false);
+      });
+}
+
+}  // namespace
 
 @interface MozcImkInputController ()
 - (void)cancelDelayedSessionCommand;
@@ -780,6 +839,11 @@ NSString *TrimIncompleteZenzSurrogateEdges(NSString *text) {
       mode_ = new_mode;
       [self switchDisplayMode];
     }
+  }
+
+  if (output->has_zenz_manual_correction_error() &&
+      !output->zenz_manual_correction_error().empty()) {
+    ShowManualZenzErrorDialogAsync(output->zenz_manual_correction_error());
   }
 
   if (output->has_launch_tool_mode()) {

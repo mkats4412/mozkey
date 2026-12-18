@@ -33,6 +33,8 @@ Composition	End	MoveCursorToEnd
 Composition	Enter	Commit
 Composition	ESC	Cancel
 Composition	F10	ConvertToHalfAlphanumeric
+Composition	Ctrl F10	ForceZenzLiveCorrectionWithoutFeedback
+Composition	Ctrl F9	ForceZenzTranslateToEnglish
 Composition	F2	ConvertWithoutHistory
 Composition	F6	ConvertToHiragana
 Composition	F7	ConvertToFullKatakana
@@ -85,6 +87,8 @@ Conversion	Enter	Commit
 Conversion	ESC	Cancel
 Conversion	F1	ReportBug
 Conversion	F10	ConvertToHalfAlphanumeric
+Conversion	Ctrl F10	ForceZenzLiveCorrectionWithoutFeedback
+Conversion	Ctrl F9	ForceZenzTranslateToEnglish
 Conversion	F3	ReportBug
 Conversion	F6	ConvertToHiragana
 Conversion	F7	ConvertToFullKatakana

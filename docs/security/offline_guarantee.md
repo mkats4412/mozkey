@@ -160,8 +160,9 @@ The rules target Mozc executable files such as:
 - llama-server.exe
 
 Note: `mozc_zenz_scorer.exe` is excluded from the outbound block rule so that
-user-configured OpenAI-compatible HTTPS fallback inference can operate when
-enabled.
+explicit manual correction (`Ctrl+F10`) or English conversion (`Ctrl+F9`) can reach the configured Sarashina
+HTTPS endpoint when invoked. Normal live correction remains local via
+`llama-server.exe`.
 
 The rules are outbound-only. They are removed during uninstall. Firewall rule
 creation and removal are best-effort operations; installation and uninstall do

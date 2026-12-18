@@ -50,8 +50,9 @@ struct ZenzOrthographyDecision {
 // Zenz alone may neither introduce, remove, nor mutate the protected surfaces.
 class ZenzOrthographyPolicy {
  public:
-  ZenzOrthographyDecision Evaluate(absl::string_view mozc_value,
-                                   absl::string_view candidate_value) const;
+  ZenzOrthographyDecision Evaluate(
+      absl::string_view mozc_value, absl::string_view candidate_value,
+      bool allow_romaji_typo_removal = false) const;
 };
 
 }  // namespace mozc::session

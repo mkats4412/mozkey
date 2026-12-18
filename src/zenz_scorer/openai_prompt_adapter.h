@@ -26,9 +26,15 @@ ParsedZenzPrompt ParseZenzPrompt(std::string_view prompt);
 
 // Builds an OpenAI Chat Completions (/v1/chat/completions) JSON request body
 // instructing the model to output only the converted Japanese text.
+// When |manual_correction| is true, uses a full-sentence proofreading prompt
+// that fills omitted characters (脱字) and fixes obvious typos (誤字).
+// When |translate_to_english| is true, uses an English conversion/translation
+// prompt that turns pre-commit Japanese words or sentences into natural
+// English.
 std::string BuildChatCompletionsRequestJson(
     std::string_view model, std::string_view zenz_prompt, int max_tokens,
-    bool use_max_completion_tokens = false);
+    bool use_max_completion_tokens = false, bool manual_correction = false,
+    bool translate_to_english = false);
 
 // Extracts choices[0].message.content from an OpenAI Chat Completions JSON
 // response, trims surrounding whitespace/quotes/code-fences, and truncates to

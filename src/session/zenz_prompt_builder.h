@@ -28,6 +28,11 @@ class ZenzPromptBuilder {
                     absl::string_view reading_hiragana) const;
   std::string Build(absl::string_view reading_hiragana,
                     const ZenzPromptOptions& options) const;
+  // Builds a prompt with |input_text| kept verbatim (sanitized, without
+  // Hiragana-to-Katakana conversion) for explicit Japanese-to-English
+  // conversion (Ctrl+F9).
+  std::string BuildRaw(absl::string_view input_text,
+                       const ZenzPromptOptions& options) const;
 
  private:
   static bool DecodeOneUtf8(absl::string_view input, size_t* index,

@@ -172,7 +172,8 @@ std::string ZenzSafeDebugReason(absl::string_view debug) {
         ('0' <= c && c <= '9') ||
         c == '_' ||
         c == '-' ||
-        c == '.';
+        c == '.' ||
+        c == ':';
 
     if (!safe) {
       return "external_debug";
@@ -286,6 +287,8 @@ constexpr uint32_t kMaxZenzLiveCorrectionTimeoutMsec = 1000;
 // ready probing, and then the actual completion request.  Since this path is
 // async, a longer poll window does not block the IME thread.
 constexpr uint32_t kZenzLiveCorrectionAsyncWaitMsec = 3000;
+constexpr uint32_t kForcedZenzLiveCorrectionTimeoutMsec = 15000;
+constexpr uint32_t kForcedZenzLiveCorrectionAsyncWaitMsec = 16000;
 
 bool IsLiveConversionTrailingDecorativeSymbol(char32_t c) {
   switch (c) {
@@ -792,10 +795,23 @@ void AddOrUpdateProtectedSpan(
   protected_spans->push_back(std::move(span));
 }
 
+bool IsStrayLowercaseRomajiFragment(absl::string_view surface) {
+  if (surface.empty() || surface.size() > 2) {
+    return false;
+  }
+  for (const unsigned char c : surface) {
+    if (c < 'a' || c > 'z') {
+      return false;
+    }
+  }
+  return true;
+}
+
 void AddPreeditIdentityProtectedSpans(
     const commands::Preedit& preedit, absl::string_view live_key,
     absl::string_view mozc_value,
-    std::vector<ProtectedConversionSpan>* protected_spans) {
+    std::vector<ProtectedConversionSpan>* protected_spans,
+    const bool allow_romaji_typo_removal = false) {
   for (int i = 0; i < preedit.segment_size(); ++i) {
     const commands::Preedit::Segment& segment = preedit.segment(i);
     if (segment.value().empty()) {
@@ -816,6 +832,10 @@ void AddPreeditIdentityProtectedSpans(
     const std::vector<std::string> reading_surfaces =
         ExtractAsciiIdentitySurfaces(numeric_reading);
     for (const std::string& surface : identity_surfaces) {
+      if (allow_romaji_typo_removal &&
+          IsStrayLowercaseRomajiFragment(surface)) {
+        continue;
+      }
       const ProtectedConversionSpan::Tier tier =
           ClassifyProtectedAsciiSurface(surface);
       if (tier == ProtectedConversionSpan::Tier::kNumericLiteral &&
@@ -1011,7 +1031,8 @@ void AddSelectedUserDictionaryProtectedSpans(
 std::vector<ProtectedConversionSpan> BuildZenzProtectedConversionSpans(
     const engine::EngineConverterInterface& converter,
     const commands::Output& output, absl::string_view live_key,
-    absl::string_view mozc_value) {
+    absl::string_view mozc_value,
+    const bool allow_romaji_typo_removal = false) {
   std::vector<ProtectedConversionSpan> protected_spans;
 
   if (output.has_all_candidate_words()) {
@@ -1083,7 +1104,8 @@ std::vector<ProtectedConversionSpan> BuildZenzProtectedConversionSpans(
 
   if (output.has_preedit()) {
     AddPreeditIdentityProtectedSpans(output.preedit(), live_key, mozc_value,
-                                     &protected_spans);
+                                     &protected_spans,
+                                     allow_romaji_typo_removal);
   }
 
   AddSelectedUserDictionaryProtectedSpans(converter, live_key, mozc_value,
@@ -1403,16 +1425,39 @@ bool IsJapaneseScriptSignal(char32_t c) {
   return false;
 }
 
-bool ContainsHalfwidthCharacter(absl::string_view text) {
+// Explicit manual full-sentence correction (Ctrl+F10) sends the reading to
+// Sarashina over HTTPS to fix typos such as a stray unresolved romaji
+// consonant inside a Japanese reading (for example "ふぁいrんちゅーにんぐ" ->
+// "ファインチューニング"). Keep blocking digits, uppercase ASCII, ASCII
+// symbols/spaces, halfwidth katakana, and long ASCII tokens so passwords, card
+// numbers, and secrets never leave the device.
+bool ContainsDisallowedHalfwidthForManualZenz(absl::string_view text) {
+  size_t japanese_chars = 0;
+  size_t ascii_typo_chars = 0;
+  size_t current_ascii_run = 0;
   for (ConstChar32Iterator iter(text); !iter.Done(); iter.Next()) {
     const char32_t cp = iter.Get();
-    // Block all ASCII (including halfwidth alphanumeric, digits, symbols,
-    // space) and Unicode Halfwidth Katakana / Halfwidth Forms.
+    if ('a' <= cp && cp <= 'z') {
+      ++current_ascii_run;
+      ++ascii_typo_chars;
+      if (current_ascii_run > 2 || ascii_typo_chars > 4) {
+        return true;
+      }
+      continue;
+    }
+    current_ascii_run = 0;
     if (cp <= 0x7Fu || (cp >= 0xFF61u && cp <= 0xFF9Fu) ||
         (cp >= 0xFFA0u && cp <= 0xFFDCu) ||
         (cp >= 0xFFE8u && cp <= 0xFFEEu)) {
       return true;
     }
+    if (IsJapaneseScriptSignal(cp)) {
+      ++japanese_chars;
+    }
+  }
+  if (ascii_typo_chars > 0 &&
+      (japanese_chars < 2 || japanese_chars <= ascii_typo_chars)) {
+    return true;
   }
   return false;
 }
@@ -2806,7 +2851,8 @@ bool Session::ResumeCommandSequence(commands::Command* command) {
   // will interpret an empty output as EndComposition.
   if (!remaining.empty() &&
       (remaining.front() == "ForceZenzLiveCorrection" ||
-       remaining.front() == "ForceZenzLiveCorrectionWithoutFeedback")) {
+       remaining.front() == "ForceZenzLiveCorrectionWithoutFeedback" ||
+       remaining.front() == "ForceZenzTranslateToEnglish")) {
     // ForceZenzLiveCorrection builds its own baseline output. Avoid a second
     // PopOutput in one callback, which may duplicate TSF composition text.
     return ExecuteCommandSequence(remaining, command);
@@ -2879,6 +2925,8 @@ bool Session::ExecuteDirectInputCommand(
       return CompositionModeHalfASCII(command);
     case keymap::DirectInputState::NONE:
       return EchoBackAndClearUndoContext(command);
+    case keymap::DirectInputState::LAUNCH_WORD_REGISTER_DIALOG:
+      return LaunchWordRegisterDialog(command);
     case keymap::DirectInputState::RECONVERT:
       return RequestConvertReverse(command);
   }
@@ -2966,6 +3014,8 @@ bool Session::ExecuteCompositionCommand(
       return ForceZenzLiveCorrection(command);
     case keymap::CompositionState::FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK:
       return ForceZenzLiveCorrection(command, /*bypass_automatic_feedback=*/true);
+    case keymap::CompositionState::FORCE_ZENZ_TRANSLATE_TO_ENGLISH:
+      return ForceZenzTranslateToEnglish(command);
     case keymap::CompositionState::INSERT_CHARACTER:
       return InsertCharacter(command);
 
@@ -3101,6 +3151,8 @@ bool Session::ExecuteConversionCommand(
       return ForceZenzLiveCorrection(command);
     case keymap::ConversionState::FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK:
       return ForceZenzLiveCorrection(command, /*bypass_automatic_feedback=*/true);
+    case keymap::ConversionState::FORCE_ZENZ_TRANSLATE_TO_ENGLISH:
+      return ForceZenzTranslateToEnglish(command);
     case keymap::ConversionState::REVERT_ZENZ_TO_MOZC:
       return HasVisibleZenzLiveCorrection()
                  ? RevertZenzLiveCorrectionToNormalConversion(command)
@@ -3508,7 +3560,9 @@ bool Session::SendKeyConversionState(commands::Command* command) {
   // Multi-step sequences retain their existing ordered-command semantics.
   if ((key_command == keymap::ConversionState::FORCE_ZENZ_LIVE_CORRECTION ||
        key_command == keymap::ConversionState::
-                          FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK) &&
+                          FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK ||
+       key_command ==
+           keymap::ConversionState::FORCE_ZENZ_TRANSLATE_TO_ENGLISH) &&
       command_sequence.size() == 1) {
     return ExecuteCommandSequence(command_sequence, command);
   }
@@ -7125,7 +7179,6 @@ void Session::OverrideOutputWithDeferredZenzLivePresentation(
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(true);
   output->set_zenz_live_correction_applied(false);
-  output->set_zenz_live_correction_fallback(false);
 }
 
 void Session::RestoreDeferredZenzLivePresentationForEditing() {
@@ -7248,11 +7301,11 @@ bool Session::RevealDeferredZenzLiveConversion(
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(false);
   output->set_zenz_live_correction_applied(false);
-  output->set_zenz_live_correction_fallback(false);
   return true;
 }
 
 void Session::CancelPendingZenzLiveCorrection() {
+  last_cancelled_zenz_forced_ = pending_zenz_live_.forced;
   ++zenz_live_generation_;
   pending_zenz_live_ = PendingZenzLiveCorrection();
   ClearDeferredZenzLivePresentation();
@@ -7263,6 +7316,7 @@ void Session::CancelPendingZenzLiveCorrection() {
 }
 
 void Session::ClearZenzLiveCorrectionState() {
+  last_cancelled_zenz_forced_ = false;
   ++zenz_live_generation_;
   pending_zenz_live_ = PendingZenzLiveCorrection();
   ClearDeferredZenzLivePresentation();
@@ -7278,7 +7332,7 @@ void Session::ClearZenzLiveCorrectionState() {
   zenz_live_mozc_value_.clear();
   zenz_live_context_class_.clear();
   zenz_live_left_context_.clear();
-  zenz_live_fallback_ = false;
+  zenz_live_forced_ = false;
   zenz_live_preedit_output_.Clear();
   zenz_live_stable_spans_.clear();
 }
@@ -7307,31 +7361,11 @@ bool Session::MaybeApplyZenzFeedbackLiveCorrection(
     return false;
   }
 
-  const commands::Context::InputFieldType field_type =
-      context_->composer().GetInputFieldType();
-  if (field_type == commands::Context::PASSWORD ||
-      field_type == commands::Context::NUMBER ||
-      field_type == commands::Context::TEL) {
-    return false;
-  }
-
-  // Send to Zenz (Sarashina / GPT) only during Japanese (fullwidth kana)
-  // input modes; keep halfwidth / ASCII input strictly local.
-  const transliteration::TransliterationType input_mode =
-      context_->composer().GetInputMode();
-  if (input_mode != transliteration::HIRAGANA &&
-      input_mode != transliteration::FULL_KATAKANA) {
+  if (context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
     return false;
   }
 
   if (live_conversion_key_.empty() || live_conversion_value_.empty()) {
-    return false;
-  }
-
-  if (ContainsHalfwidthCharacter(live_conversion_key_)) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] skip halfwidth_key ",
-        ZenzRedactedTextStats("key", live_conversion_key_)));
     return false;
   }
 
@@ -7545,7 +7579,7 @@ bool Session::MaybeApplyZenzFeedbackLiveCorrection(
     zenz_live_mozc_value_ = live_conversion_value_;
     zenz_live_context_class_ = context_class;
     zenz_live_left_context_ = left_context_for_validation;
-    zenz_live_fallback_ = false;
+    zenz_live_forced_ = false;
 
     ZenzDebugOutput(absl::StrCat(
         "[zenz-feedback] fast path applied ",
@@ -7649,13 +7683,19 @@ bool Session::ForceZenzLiveCorrection(
   live_conversion_value_ = mozc_value;
   live_conversion_preedit_output_ = command->output().preedit();
   live_conversion_protected_spans_ = BuildZenzProtectedConversionSpans(
-      context_->converter(), command->output(), key, mozc_value);
+      context_->converter(), command->output(), key, mozc_value,
+      /*allow_romaji_typo_removal=*/true);
   const bool scheduled = MaybeScheduleZenzLiveCorrection(
       command, /*forced=*/true, bypass_automatic_feedback);
-  if (!scheduled && !previously_live) {
-    // Rejected by the regular privacy/eligibility gates. Preserve ordinary
-    // conversion semantics rather than leaving a spurious live-conversion mode.
-    ClearLiveConversionState();
+  if (!scheduled) {
+    command->mutable_output()->set_zenz_manual_correction_error(
+        "input_not_eligible");
+    if (!previously_live) {
+      // Rejected by the regular privacy/eligibility gates. Preserve ordinary
+      // conversion semantics rather than leaving a spurious live-conversion
+      // mode.
+      ClearLiveConversionState();
+    }
   } else {
     // Even when the asynchronous response fails, the user's explicit
     // conversion decision remains until text insertion or another command.
@@ -7664,9 +7704,86 @@ bool Session::ForceZenzLiveCorrection(
   return true;
 }
 
+bool Session::ForceZenzTranslateToEnglish(commands::Command* command) {
+  // Explicit user action (Ctrl+F9): convert/translate the current uncommitted
+  // preedit text into English via the configured manual Zenz backend.
+  // Never convert or export a password preedit.
+  if (context_->composer().GetInputFieldType() == commands::Context::PASSWORD) {
+    return DoNothing(command);
+  }
+  const bool previously_live = live_conversion_active_;
+  const bool originally_live_composition =
+      (live_conversion_active_ && live_conversion_from_composition_) ||
+      (live_conversion_pending_ && context_->GetConfig().use_live_conversion());
+  const std::string visible_zenz_value =
+      HasVisibleZenzLiveCorrection() ? zenz_live_value_ : std::string();
+
+  if (context_->state() == ImeContext::COMPOSITION) {
+    if (context_->composer().GetQueryForConversion().empty()) {
+      return DoNothing(command);
+    }
+    engine::ConversionPreferences preferences =
+        context_->converter().conversion_preferences();
+    preferences.ignore_zenz_feedback = true;
+    CancelPendingLiveConversion();
+    if (!context_->mutable_converter()->Convert(
+            context_->composer(), context_->client_context(), preferences)) {
+      return DoNothing(command);
+    }
+    SetSessionState(ImeContext::CONVERSION, context_.get());
+  } else if (context_->state() == ImeContext::CONVERSION) {
+    CancelPendingLiveConversion();
+  } else {
+    return DoNothing(command);
+  }
+
+  ClearPendingRerankedPreeditCommitAfterConvertCancel();
+
+  command->mutable_output()->set_consumed(true);
+  Output(command);
+  const std::string key = context_->composer().GetQueryForConversion();
+  if (key.empty() || !command->output().has_preedit()) {
+    return true;
+  }
+  std::string unused_key;
+  std::string mozc_value;
+  ExtractPreeditKeyAndValue(command->output().preedit(), &unused_key,
+                            &mozc_value);
+  if (mozc_value.empty()) {
+    return true;
+  }
+  const std::string source_text =
+      !visible_zenz_value.empty() ? visible_zenz_value : mozc_value;
+
+  ClearZenzLiveCorrectionState();
+  live_conversion_active_ = true;
+  live_conversion_from_composition_ = originally_live_composition;
+  live_conversion_key_ = key;
+  live_conversion_preedit_ = context_->composer().GetStringForPreedit();
+  live_conversion_value_ = mozc_value;
+  live_conversion_preedit_output_ = command->output().preedit();
+  live_conversion_protected_spans_.clear();
+
+  const bool scheduled = MaybeScheduleZenzLiveCorrection(
+      command, /*forced=*/true, /*bypass_automatic_feedback=*/true,
+      /*translate_to_english=*/true, source_text);
+  if (!scheduled) {
+    command->mutable_output()->set_zenz_manual_correction_error(
+        "input_not_eligible");
+    if (!previously_live) {
+      ClearLiveConversionState();
+    }
+  } else {
+    manual_zenz_commit_on_next_input_ = true;
+  }
+  return true;
+}
+
 bool Session::MaybeScheduleZenzLiveCorrection(
     commands::Command* command, const bool forced,
-    const bool bypass_automatic_feedback) {
+    const bool bypass_automatic_feedback,
+    const bool translate_to_english,
+    const absl::string_view translation_source_text) {
   const config::Config& config = context_->GetConfig();
 
   if (!forced && !config.use_zenz_live_correction()) {
@@ -7687,18 +7804,12 @@ bool Session::MaybeScheduleZenzLiveCorrection(
 
   const commands::Context::InputFieldType field_type =
       context_->composer().GetInputFieldType();
-  if (field_type == commands::Context::PASSWORD ||
-      field_type == commands::Context::NUMBER ||
-      field_type == commands::Context::TEL) {
+  if (field_type == commands::Context::PASSWORD) {
     return false;
   }
 
-  // Send to Zenz (Sarashina / GPT) only during Japanese (fullwidth kana)
-  // input modes; keep halfwidth / ASCII input strictly local.
-  const transliteration::TransliterationType input_mode =
-      context_->composer().GetInputMode();
-  if (input_mode != transliteration::HIRAGANA &&
-      input_mode != transliteration::FULL_KATAKANA) {
+  if (forced && (field_type == commands::Context::NUMBER ||
+                 field_type == commands::Context::TEL)) {
     return false;
   }
 
@@ -7706,7 +7817,8 @@ bool Session::MaybeScheduleZenzLiveCorrection(
     return false;
   }
 
-  if (ContainsHalfwidthCharacter(live_conversion_key_)) {
+  if (forced &&
+      ContainsDisallowedHalfwidthForManualZenz(live_conversion_key_)) {
     ZenzDebugOutput(absl::StrCat(
         "[zenz] skip halfwidth_key ",
         ZenzRedactedTextStats("key", live_conversion_key_)));
@@ -7769,18 +7881,27 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   prompt_options.style = config.zenz_live_correction_style();
   prompt_options.settings = config.zenz_live_correction_settings();
 
-  ZenzProtectedPromptInput protected_prompt_input;
-  protected_prompt_input.key = live_conversion_key_;
-  protected_prompt_input.protected_spans = live_conversion_protected_spans_;
-  ZenzProtectedPromptResult protected_prompt =
-      zenz_adoption_policy_.ProtectPromptKey(protected_prompt_input);
-  const bool proper_name_proxy_active = TryApplySingleVerifiedNameProxy(
-      live_conversion_key_, live_conversion_value_, left_context_for_prompt,
-      right_context_for_prompt, &protected_prompt);
-
+  ZenzProtectedPromptResult protected_prompt;
+  bool proper_name_proxy_active = false;
   ZenzPromptBuilder prompt_builder;
-  const std::string prompt =
-      prompt_builder.Build(protected_prompt.key, prompt_options);
+  std::string prompt;
+  if (translate_to_english) {
+    const absl::string_view source_text =
+        translation_source_text.empty() ? absl::string_view(live_conversion_value_)
+                                        : translation_source_text;
+    protected_prompt.key = std::string(source_text);
+    prompt = prompt_builder.BuildRaw(source_text, prompt_options);
+  } else {
+    ZenzProtectedPromptInput protected_prompt_input;
+    protected_prompt_input.key = live_conversion_key_;
+    protected_prompt_input.protected_spans = live_conversion_protected_spans_;
+    protected_prompt =
+        zenz_adoption_policy_.ProtectPromptKey(protected_prompt_input);
+    proper_name_proxy_active = TryApplySingleVerifiedNameProxy(
+        live_conversion_key_, live_conversion_value_, left_context_for_prompt,
+        right_context_for_prompt, &protected_prompt);
+    prompt = prompt_builder.Build(protected_prompt.key, prompt_options);
+  }
 
   ++zenz_live_generation_;
 
@@ -7806,6 +7927,7 @@ bool Session::MaybeScheduleZenzLiveCorrection(
   pending_zenz_live_.forced = forced;
   pending_zenz_live_.bypass_automatic_feedback =
       bypass_automatic_feedback;
+  pending_zenz_live_.translate_to_english = translate_to_english;
   pending_zenz_live_.poll_count = 0;
 
   ZenzDebugOutput(absl::StrCat(
@@ -8026,7 +8148,11 @@ bool Session::OutputCurrentLiveConversionWithZenzPending(
     output->set_live_conversion(true);
     output->set_live_conversion_pending(false);
     output->set_zenz_live_correction_pending(true);
-    AttachCachedLiveConversionSuggestionCandidateWindow(output);
+    if (pending_zenz_live_.forced) {
+      output->clear_candidate_window();
+    } else {
+      AttachCachedLiveConversionSuggestionCandidateWindow(output);
+    }
     OverrideOutputWithDeferredZenzLivePresentation(command);
     return true;
   }
@@ -8039,6 +8165,11 @@ bool Session::OutputCurrentLiveConversionAfterZenzStop(
     commands::Command* command,
     absl::string_view debug) {
   command->mutable_output()->set_consumed(true);
+  const bool was_forced = last_cancelled_zenz_forced_;
+  last_cancelled_zenz_forced_ = false;
+  const bool report_manual_error =
+      was_forced && debug != "same_as_mozc" &&
+      debug != "same_as_mozc_after_adoption";
 
   if (live_conversion_active_ && context_->state() == ImeContext::CONVERSION) {
     Output(command);
@@ -8058,6 +8189,10 @@ bool Session::OutputCurrentLiveConversionAfterZenzStop(
     if (!debug.empty()) {
       output->set_zenz_live_correction_debug(std::string(debug));
     }
+    if (report_manual_error) {
+      output->set_zenz_manual_correction_error(
+          debug.empty() ? "unknown_error" : std::string(debug));
+    }
     AttachCachedLiveConversionSuggestionCandidateWindow(output);
     return true;
   }
@@ -8066,6 +8201,10 @@ bool Session::OutputCurrentLiveConversionAfterZenzStop(
   if (!debug.empty()) {
     command->mutable_output()->set_zenz_live_correction_debug(
         std::string(debug));
+  }
+  if (report_manual_error) {
+    command->mutable_output()->set_zenz_manual_correction_error(
+        debug.empty() ? "unknown_error" : std::string(debug));
   }
   return true;
 }
@@ -8098,7 +8237,9 @@ bool Session::AdvancePendingZenzLiveCorrection(
 
   const config::Config& config = context_->GetConfig();
   const absl::Time now = Clock::GetAbslTime();
-  const uint32_t timeout_msec = GetZenzLiveCorrectionTimeoutMsec(config);
+  const uint32_t timeout_msec =
+      pending_zenz_live_.forced ? kForcedZenzLiveCorrectionTimeoutMsec
+                                : GetZenzLiveCorrectionTimeoutMsec(config);
   const uint32_t deferred_presentation_timeout_msec =
       GetZenzDeferredPresentationTimeoutMsec(config);
 
@@ -8116,6 +8257,8 @@ bool Session::AdvancePendingZenzLiveCorrection(
     request.pipe_name = config.zenz_live_correction_pipe_name();
     request.timeout_msec = timeout_msec;
     request.max_output_chars = 256;
+    request.forced = pending_zenz_live_.forced;
+    request.translate_to_english = pending_zenz_live_.translate_to_english;
     request.issued_at = pending_zenz_live_.issued_at;
 
     ZenzPromptBuilder prompt_builder;
@@ -8147,7 +8290,11 @@ bool Session::AdvancePendingZenzLiveCorrection(
       output->set_live_conversion(true);
       output->set_live_conversion_pending(false);
       output->set_zenz_live_correction_pending(true);
-      AttachCachedLiveConversionSuggestionCandidateWindow(output);
+      if (pending_zenz_live_.forced) {
+        output->clear_candidate_window();
+      } else {
+        AttachCachedLiveConversionSuggestionCandidateWindow(output);
+      }
     }
     AttachZenzLiveCorrectionPollCallback(command);
     return result;
@@ -8160,7 +8307,8 @@ bool Session::AdvancePendingZenzLiveCorrection(
         command, "zenz_async_corrector_missing");
   }
 
-  if (config.defer_live_conversion_display_until_zenz_result() &&
+  if (!pending_zenz_live_.forced &&
+      config.defer_live_conversion_display_until_zenz_result() &&
       now - pending_zenz_live_.issued_at >=
           absl::Milliseconds(deferred_presentation_timeout_msec)) {
     ZenzDebugOutput(absl::StrCat(
@@ -8194,8 +8342,10 @@ bool Session::AdvancePendingZenzLiveCorrection(
 
   ++pending_zenz_live_.poll_count;
 
-  const uint32_t async_wait_msec =
-      std::max<uint32_t>(timeout_msec, kZenzLiveCorrectionAsyncWaitMsec);
+  const uint32_t async_wait_msec = std::max<uint32_t>(
+      timeout_msec, pending_zenz_live_.forced
+                        ? kForcedZenzLiveCorrectionAsyncWaitMsec
+                        : kZenzLiveCorrectionAsyncWaitMsec);
 
   const uint32_t max_poll_count =
       std::max<uint32_t>(
@@ -8312,8 +8462,10 @@ bool Session::ApplyZenzLiveCorrectionResult(
           : pending_zenz_live_.symbol_style_source;
 
   const std::string zenz_value_before_symbol_repair = zenz_value;
-  zenz_value = ZenzOutputValidator::RepairUserControlledSymbols(
-      zenz_symbol_style_source, pending_zenz_live_.mozc_value, zenz_value);
+  if (!pending_zenz_live_.translate_to_english) {
+    zenz_value = ZenzOutputValidator::RepairUserControlledSymbols(
+        zenz_symbol_style_source, pending_zenz_live_.mozc_value, zenz_value);
+  }
 
   const std::string zenz_display_key =
       ZenzOutputValidator::RestoreUserVisibleSymbolStyle(
@@ -8348,6 +8500,8 @@ bool Session::ApplyZenzLiveCorrectionResult(
       config.use_zenz_synthetic_candidate();
   validation_input.allow_zenz_emoji_changes =
       config.allow_zenz_emoji_changes();
+  validation_input.allow_english_translation =
+      pending_zenz_live_.translate_to_english;
 
   const ZenzValidationResult validation =
       zenz_output_validator_.Validate(validation_input);
@@ -8401,29 +8555,38 @@ bool Session::ApplyZenzLiveCorrectionResult(
         command, absl::StrCat("value_privacy_", value_privacy.reason));
   }
 
-  ZenzAdoptionInput adoption_input;
-  adoption_input.key = pending_zenz_live_.key;
-  adoption_input.mozc_value = pending_zenz_live_.mozc_value;
-  adoption_input.zenz_value = zenz_value;
-  adoption_input.protected_spans = pending_zenz_live_.protected_spans;
-  adoption_input.baseline_segments = pending_zenz_live_.baseline_segments;
+  ZenzAdoptionResult adoption;
+  if (pending_zenz_live_.translate_to_english) {
+    adoption.action = ZenzAdoptionResult::Action::kAcceptAsIs;
+    adoption.value = zenz_value;
+    adoption.reason = "manual_english_translation";
+  } else {
+    ZenzAdoptionInput adoption_input;
+    adoption_input.key = pending_zenz_live_.key;
+    adoption_input.mozc_value = pending_zenz_live_.mozc_value;
+    adoption_input.zenz_value = zenz_value;
+    adoption_input.protected_spans = pending_zenz_live_.protected_spans;
+    adoption_input.baseline_segments = pending_zenz_live_.baseline_segments;
+    adoption_input.allow_romaji_typo_removal = pending_zenz_live_.forced;
+    adoption_input.allow_manual_orthographic_transitions =
+        pending_zenz_live_.forced;
 
-  const ZenzAdoptionResult adoption =
-      zenz_adoption_policy_.Decide(adoption_input);
-  if (adoption.action == ZenzAdoptionResult::Action::kReject) {
-    ZenzDebugOutput(absl::StrCat(
-        "[zenz] adoption rejected reason=", adoption.reason,
-        " ", ZenzRedactedTextStats("value", zenz_value),
-        " ", ZenzRedactedTextStats("mozc_value",
-                                    pending_zenz_live_.mozc_value),
-        " context_class=", context_class));
+    adoption = zenz_adoption_policy_.Decide(adoption_input);
+    if (adoption.action == ZenzAdoptionResult::Action::kReject) {
+      ZenzDebugOutput(absl::StrCat(
+          "[zenz] adoption rejected reason=", adoption.reason,
+          " ", ZenzRedactedTextStats("value", zenz_value),
+          " ", ZenzRedactedTextStats("mozc_value",
+                                      pending_zenz_live_.mozc_value),
+          " context_class=", context_class));
 
-    CancelPendingZenzLiveCorrection();
-    return OutputCurrentLiveConversionAfterZenzStop(
-        command, adoption.reason);
+      CancelPendingZenzLiveCorrection();
+      return OutputCurrentLiveConversionAfterZenzStop(
+          command, adoption.reason);
+    }
+
+    zenz_value = adoption.value;
   }
-
-  zenz_value = adoption.value;
 
   // Repairs and restored protected spans must not bypass the emoji policy.
   if (!config.allow_zenz_emoji_changes() &&
@@ -8453,7 +8616,8 @@ bool Session::ApplyZenzLiveCorrectionResult(
 
   // Zenz may correct ordinary Japanese, but it must not turn a
   // CANDIDATE_ONLY spelling into an automatic English commit.
-  if (IsCandidateOnlyAutomaticEnglishValue(*context_, zenz_value)) {
+  if (!pending_zenz_live_.translate_to_english &&
+      IsCandidateOnlyAutomaticEnglishValue(*context_, zenz_value)) {
     CancelPendingZenzLiveCorrection();
     return OutputCurrentLiveConversionAfterZenzStop(
         command, "candidate_only_english_requires_explicit_selection");
@@ -8474,7 +8638,11 @@ bool Session::ApplyZenzLiveCorrectionResult(
                               adopted_value_privacy.reason));
   }
 
-  if (config.use_zenz_strict_reading_preservation()) {
+  // Explicit manual full-sentence correction (Ctrl+F10) is intended to fix
+  // omitted characters (脱字) and obvious typos (誤字), so the corrected
+  // reading is expected to differ from the typed key.
+  if (!pending_zenz_live_.forced &&
+      config.use_zenz_strict_reading_preservation()) {
     const ZenzValidationResult reading_validation = ValidateZenzStrictReading(
         context_->mutable_converter(), pending_zenz_live_.key, zenz_value);
     if (!reading_validation.accept) {
@@ -8562,7 +8730,7 @@ bool Session::ApplyZenzLiveCorrectionResult(
   zenz_live_mozc_value_ = pending_zenz_live_.mozc_value;
   zenz_live_context_class_ = context_class.empty() ? "empty" : context_class;
   zenz_live_left_context_ = pending_zenz_live_.left_context;
-  zenz_live_fallback_ = absl::StartsWith(response.debug, "fallback:");
+  zenz_live_forced_ = pending_zenz_live_.forced;
   pending_zenz_live_.pending = false;
 
   // Preserve previously proven reading/value boundaries across Zenz rounds.
@@ -8620,7 +8788,6 @@ bool Session::OutputZenzLiveCorrection(
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(false);
   output->set_zenz_live_correction_applied(true);
-  output->set_zenz_live_correction_fallback(zenz_live_fallback_);
 
   commands::Preedit* preedit = output->mutable_preedit();
   preedit->Clear();
@@ -8648,7 +8815,9 @@ bool Session::OutputZenzLiveCorrection(
   // the visible zenz result.
   zenz_live_preedit_output_ = *preedit;
 
-  AttachCachedLiveConversionSuggestionCandidateWindow(output);
+  if (!zenz_live_forced_) {
+    AttachCachedLiveConversionSuggestionCandidateWindow(output);
+  }
   return true;
 }
 
@@ -8744,7 +8913,6 @@ bool Session::RevertZenzLiveCorrectionToNormalConversion(
   output->set_live_conversion_pending(false);
   output->set_zenz_live_correction_pending(false);
   output->set_zenz_live_correction_applied(false);
-  output->set_zenz_live_correction_fallback(false);
 
   return true;
 }

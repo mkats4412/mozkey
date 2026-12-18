@@ -381,7 +381,8 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
     // callback. Until callback chaining is explicitly supported, make manual
     // Zenz correction a terminal command instead of silently losing results.
     if ((command == "ForceZenzLiveCorrection" ||
-         command == "ForceZenzLiveCorrectionWithoutFeedback") &&
+         command == "ForceZenzLiveCorrectionWithoutFeedback" ||
+         command == "ForceZenzTranslateToEnglish") &&
         i + 1 != command_sequence.size()) {
       return false;
     }
@@ -619,6 +620,8 @@ void KeyMapManager::InitCommandData() {
     RegisterDirectCommand(kCommandStringCompositionModeHalfAlphanumeric,
                           DirectInputState::NONE);
   }
+  RegisterDirectCommand("LaunchWordRegisterDialog",
+                        DirectInputState::LAUNCH_WORD_REGISTER_DIALOG);
   RegisterDirectCommand("Reconvert", DirectInputState::RECONVERT);
 
   // Precomposition
@@ -701,6 +704,9 @@ void KeyMapManager::InitCommandData() {
   RegisterCompositionCommand(
       "ForceZenzLiveCorrectionWithoutFeedback",
       CompositionState::FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK);
+  RegisterCompositionCommand(
+      "ForceZenzTranslateToEnglish",
+      CompositionState::FORCE_ZENZ_TRANSLATE_TO_ENGLISH);
   RegisterCompositionCommand("IMEOff", CompositionState::IME_OFF);
   RegisterCompositionCommand("IMEOn", CompositionState::IME_ON);
   RegisterCompositionCommand("InsertCharacter",
@@ -796,6 +802,9 @@ void KeyMapManager::InitCommandData() {
   RegisterConversionCommand(
       "ForceZenzLiveCorrectionWithoutFeedback",
       ConversionState::FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK);
+  RegisterConversionCommand(
+      "ForceZenzTranslateToEnglish",
+      ConversionState::FORCE_ZENZ_TRANSLATE_TO_ENGLISH);
   RegisterConversionCommand("RevertZenzToMozc",
                             ConversionState::REVERT_ZENZ_TO_MOZC);
   RegisterConversionCommand("BlockVisibleZenzCorrection",

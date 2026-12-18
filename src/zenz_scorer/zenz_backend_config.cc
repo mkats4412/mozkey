@@ -26,6 +26,7 @@ constexpr uint32_t kMinTimeoutMsec = 50;
 constexpr uint32_t kMaxTimeoutMsec = 30000;
 constexpr int kMinMaxTokens = 4;
 constexpr int kMaxMaxTokens = 256;
+constexpr int kMaxEndpointMaxTokens = 4096;
 
 void SkipWhitespace(std::string_view json, size_t* pos) {
   while (*pos < json.size() &&
@@ -273,6 +274,11 @@ bool ParseEndpointObject(std::string_view json, size_t* pos,
           std::clamp<uint64_t>(v, kMinTimeoutMsec, kMaxTimeoutMsec));
     } else if (key == "api_key_env") {
       if (!ParseJsonString(json, pos, &config->api_key_env)) return false;
+    } else if (key == "max_tokens") {
+      uint64_t v = 0;
+      if (!ParseJsonUInt(json, pos, &v)) return false;
+      config->max_tokens = static_cast<int>(
+          std::clamp<uint64_t>(v, kMinMaxTokens, kMaxEndpointMaxTokens));
     } else {
       if (!SkipJsonValue(json, pos)) return false;
     }
@@ -364,6 +370,17 @@ void ApplyEnvOverrides(ZenzBackendConfig* config) {
       model != nullptr && model[0] != '\0') {
     config->fallback.model = model;
   }
+  if (ParseBoolEnv("MOZKEY_ZENZ_MANUAL_ENABLED", &b)) {
+    config->manual.enabled = b;
+  }
+  if (const char* url = std::getenv("MOZKEY_ZENZ_MANUAL_URL");
+      url != nullptr && url[0] != '\0') {
+    config->manual.endpoint = url;
+  }
+  if (const char* model = std::getenv("MOZKEY_ZENZ_MANUAL_MODEL");
+      model != nullptr && model[0] != '\0') {
+    config->manual.model = model;
+  }
 }
 
 std::optional<std::string> LookupMacKeychainPassword(
@@ -448,24 +465,29 @@ std::optional<std::string> LookupMacKeychainPassword(
 
 ZenzBackendConfig DefaultZenzBackendConfig() {
   ZenzBackendConfig config;
-  config.mode = ScorerBackendMode::kOpenAi;
+  config.mode = ScorerBackendMode::kLlamaServer;
 
-  // Sarashina API (sarashina3-nano) is enabled by default as primary;
-  // users can disable or override it in zenz_backend.json (or
-  // MOZKEY_ZENZ_PRIMARY_ENABLED=0).
-  config.primary.enabled = true;
+  // Normal live conversion uses the local llama-server (zenz) by default;
+  // remote primary/fallback endpoints are disabled unless explicitly enabled.
+  config.primary.enabled = false;
   config.primary.endpoint = "https://api.sarashina.ai/v1/chat/completions";
   config.primary.model = "sarashina3-nano";
   config.primary.timeout_msec = 1500;
   config.primary.api_key_env = "MOZKEY_SARASHINA_API_KEY";
 
-  // External OpenAI ChatGPT (gpt-5-luna) is the fallback backend when
-  // primary is unavailable or fails.
-  config.fallback.enabled = true;
+  config.fallback.enabled = false;
   config.fallback.endpoint = "https://api.openai.com/v1/chat/completions";
   config.fallback.model = "gpt-5-luna";
   config.fallback.timeout_msec = 1800;
   config.fallback.api_key_env = "MOZKEY_FALLBACK_API_KEY";
+
+  // Manual forced full-composition correction backend (Ctrl+F10).
+  config.manual.enabled = true;
+  config.manual.endpoint = "https://api.sarashina.ai/v1/chat/completions";
+  config.manual.model = "sarashina3.2-mini-thinking";
+  config.manual.timeout_msec = 12000;
+  config.manual.api_key_env = "MOZKEY_SARASHINA_API_KEY";
+  config.manual.max_tokens = 2048;
 
   config.keychain.service = "mozkey-zenz-fallback";
   config.keychain.account = "";
@@ -548,6 +570,8 @@ bool ParseZenzBackendConfigJson(std::string_view json,
       if (!ParseEndpointObject(json, &pos, &config.primary)) return false;
     } else if (key == "fallback") {
       if (!ParseEndpointObject(json, &pos, &config.fallback)) return false;
+    } else if (key == "manual") {
+      if (!ParseEndpointObject(json, &pos, &config.manual)) return false;
     } else if (key == "keychain") {
       if (!ParseKeychainObject(json, &pos, &config.keychain)) return false;
     } else {
@@ -596,18 +620,117 @@ ZenzBackendConfig LoadZenzBackendConfig(std::string_view config_path) {
   return config;
 }
 
-FallbackApiKeyProvider::FallbackApiKeyProvider(KeychainConfig keychain_config,
-                                               std::string env_var_name)
+std::optional<std::string> LookupVoiceImeApiKey(
+    std::string_view provider_key, std::string_view keys_file_path) {
+  if (provider_key.empty()) {
+    return std::nullopt;
+  }
+
+  std::string path(keys_file_path);
+  if (path.empty()) {
+#if !defined(_WIN32)
+    if (const char* home = std::getenv("HOME");
+        home != nullptr && home[0] != '\0') {
+      path = home;
+      if (path.back() != '/') {
+        path.push_back('/');
+      }
+      path += ".voiceime/api_keys.json";
+    }
+#endif
+  }
+  if (path.empty()) {
+    return std::nullopt;
+  }
+
+  std::ifstream ifs(path, std::ios::in | std::ios::binary);
+  if (!ifs.is_open()) {
+    return std::nullopt;
+  }
+  std::ostringstream oss;
+  char buf[4096];
+  size_t total = 0;
+  constexpr size_t kMaxKeysFileBytes = 64 * 1024;
+  while (ifs.read(buf, sizeof(buf)) || ifs.gcount() > 0) {
+    const size_t n = static_cast<size_t>(ifs.gcount());
+    total += n;
+    if (total > kMaxKeysFileBytes) {
+      return std::nullopt;
+    }
+    oss.write(buf, static_cast<std::streamsize>(n));
+  }
+
+  const std::string json = oss.str();
+  size_t pos = 0;
+  SkipWhitespace(json, &pos);
+  if (pos >= json.size() || json[pos] != '{') {
+    return std::nullopt;
+  }
+  ++pos;
+  SkipWhitespace(json, &pos);
+  if (pos < json.size() && json[pos] == '}') {
+    return std::nullopt;
+  }
+
+  while (pos < json.size()) {
+    std::string key;
+    if (!ParseJsonString(json, &pos, &key)) {
+      return std::nullopt;
+    }
+    SkipWhitespace(json, &pos);
+    if (pos >= json.size() || json[pos] != ':') {
+      return std::nullopt;
+    }
+    ++pos;
+    SkipWhitespace(json, &pos);
+
+    if (key == provider_key) {
+      std::string value;
+      if (!ParseJsonString(json, &pos, &value)) {
+        return std::nullopt;
+      }
+      while (!value.empty() &&
+             (value.back() == '\n' || value.back() == '\r')) {
+        value.pop_back();
+      }
+      if (value.empty()) {
+        return std::nullopt;
+      }
+      return value;
+    }
+
+    if (!SkipJsonValue(json, &pos)) {
+      return std::nullopt;
+    }
+    SkipWhitespace(json, &pos);
+    if (pos >= json.size() || json[pos] == '}') {
+      return std::nullopt;
+    }
+    if (json[pos] != ',') {
+      return std::nullopt;
+    }
+    ++pos;
+  }
+  return std::nullopt;
+}
+
+FallbackApiKeyProvider::FallbackApiKeyProvider(
+    KeychainConfig keychain_config, std::string env_var_name,
+    std::string voiceime_provider_key)
     : FallbackApiKeyProvider(std::move(keychain_config),
                              std::move(env_var_name),
-                             LookupMacKeychainPassword) {}
+                             LookupMacKeychainPassword,
+                             std::move(voiceime_provider_key)) {}
 
-FallbackApiKeyProvider::FallbackApiKeyProvider(KeychainConfig keychain_config,
-                                               std::string env_var_name,
-                                               KeychainLookupFn keychain_lookup)
+FallbackApiKeyProvider::FallbackApiKeyProvider(
+    KeychainConfig keychain_config, std::string env_var_name,
+    KeychainLookupFn keychain_lookup, std::string voiceime_provider_key,
+    std::string voiceime_keys_path)
     : keychain_config_(std::move(keychain_config)),
       env_var_name_(std::move(env_var_name)),
-      keychain_lookup_(std::move(keychain_lookup)) {}
+      keychain_lookup_(std::move(keychain_lookup)),
+      voiceime_provider_key_(std::move(voiceime_provider_key)),
+      voiceime_keys_path_(std::move(voiceime_keys_path)) {}
 
 std::optional<std::string> FallbackApiKeyProvider::FetchUncached() const {
 #if defined(__APPLE__)
@@ -625,6 +748,13 @@ std::optional<std::string> FallbackApiKeyProvider::FetchUncached() const {
     if (const char* env_val = std::getenv(env_var_name_.c_str());
         env_val != nullptr && env_val[0] != '\0') {
       return std::string(env_val);
+    }
+  }
+  if (!voiceime_provider_key_.empty()) {
+    if (auto key = LookupVoiceImeApiKey(voiceime_provider_key_,
+                                        voiceime_keys_path_);
+        key.has_value() && !key->empty()) {
+      return key;
     }
   }
   return std::nullopt;

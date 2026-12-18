@@ -20927,6 +20927,183 @@ TEST_F(SessionTest, ManualZenzWithoutFeedbackUsesRequestLocalPolicy) {
   EXPECT_PREEDIT("亜衣", command);
 }
 
+TEST_F(SessionTest, ManualZenzAllowsOmissionCorrectionWithoutCandidateWindow) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_zenz_synthetic_candidate(true);
+  config.set_use_zenz_strict_reading_preservation(true);
+  config.set_session_keymap(config::Config::KOTOERI);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  SessionTestPeer peer(session);
+
+  commands::Command command;
+  InsertCharacterString("きょうはいいてきです", "abcdefghij", &session,
+                        &command);
+  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key("きょうはいいてきです");
+  AddCandidate("きょうはいいてきです", "今日はいい敵です", segment);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .Times(1)
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+
+  ASSERT_TRUE(SendKey("Ctrl F10", &session, &command));
+  EXPECT_TRUE(command.output().zenz_live_correction_pending());
+  EXPECT_FALSE(command.output().has_candidate_window());
+  ASSERT_TRUE(peer.pending_zenz_live_().pending);
+  EXPECT_TRUE(peer.pending_zenz_live_().forced);
+  Mock::VerifyAndClearExpectations(converter.get());
+
+  // AI fills the omitted "ん" ("天気") so the reverse reading differs from the
+  // typed key. Manual full-sentence correction must accept it without showing
+  // a per-word candidate window.
+  ZenzLiveResponse response;
+  response.ok = true;
+  response.value = "今日はいい天気です";
+  command.Clear();
+  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+  EXPECT_TRUE(command.output().zenz_live_correction_applied());
+  EXPECT_PREEDIT("今日はいい天気です", command);
+  EXPECT_FALSE(command.output().has_candidate_window());
+}
+
+TEST_F(SessionTest, ManualZenzFixesStrayRomajiTypoInReading) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_zenz_synthetic_candidate(true);
+  config.set_use_zenz_strict_reading_preservation(true);
+  config.set_session_keymap(config::Config::KOTOERI);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  SessionTestPeer peer(session);
+
+  commands::Command command;
+  InsertCharacterString("ふぁいrんちゅーにんぐ", "fairnchu-ningu", &session,
+                        &command);
+  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key("ふぁいrんちゅーにんぐ");
+  AddCandidate("ふぁいrんちゅーにんぐ", "ファイrんチューニング", segment);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .Times(1)
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+
+  ASSERT_TRUE(SendKey("Ctrl F10", &session, &command));
+  EXPECT_TRUE(command.output().zenz_live_correction_pending());
+  EXPECT_FALSE(command.output().has_candidate_window());
+  ASSERT_TRUE(peer.pending_zenz_live_().pending);
+  EXPECT_TRUE(peer.pending_zenz_live_().forced);
+  Mock::VerifyAndClearExpectations(converter.get());
+
+  ZenzLiveResponse response;
+  response.ok = true;
+  response.value = "ファインチューニング";
+  command.Clear();
+  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+  EXPECT_TRUE(command.output().zenz_live_correction_applied());
+  EXPECT_PREEDIT("ファインチューニング", command);
+  EXPECT_FALSE(command.output().has_candidate_window());
+}
+
+TEST_F(SessionTest, ManualZenzStillBlocksDigitsAndLongAsciiKeys) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_zenz_synthetic_candidate(true);
+  config.set_session_keymap(config::Config::KOTOERI);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  SessionTestPeer peer(session);
+
+  commands::Command command;
+  InsertCharacterString("かーど4111", "ka-do4111", &session, &command);
+  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key("かーど4111");
+  AddCandidate("かーど4111", "カード4111", segment);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .Times(1)
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+
+  ASSERT_TRUE(SendKey("Ctrl F10", &session, &command));
+  EXPECT_FALSE(command.output().zenz_live_correction_pending());
+  EXPECT_FALSE(peer.pending_zenz_live_().pending);
+  EXPECT_EQ(command.output().zenz_manual_correction_error(),
+            "input_not_eligible");
+  Mock::VerifyAndClearExpectations(converter.get());
+}
+
+TEST_F(SessionTest, ManualZenzFailureSetsManualCorrectionErrorField) {
+  MockEngine engine;
+  std::shared_ptr<MockConverter> converter = CreateEngineConverterMock(&engine);
+  Session session(engine);
+  InitSessionToPrecomposition(&session);
+
+  config::Config config;
+  config::ConfigHandler::GetDefaultConfig(&config);
+  config.set_use_live_conversion(false);
+  config.set_use_zenz_live_correction(false);
+  config.set_use_zenz_synthetic_candidate(true);
+  config.set_session_keymap(config::Config::KOTOERI);
+  session.SetConfig(config);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(config));
+  SessionTestPeer peer(session);
+
+  commands::Command command;
+  InsertCharacterString("きょうはてんき", "kyouhatenki", &session, &command);
+  ASSERT_EQ(session.context().state(), ImeContext::COMPOSITION);
+
+  Segments segments;
+  Segment* segment = segments.add_segment();
+  segment->set_key("きょうはてんき");
+  AddCandidate("きょうはてんき", "今日は天気", segment);
+  EXPECT_CALL(*converter, StartConversion(_, _))
+      .Times(1)
+      .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+
+  ASSERT_TRUE(SendKey("Ctrl F10", &session, &command));
+  ASSERT_TRUE(peer.pending_zenz_live_().pending);
+  EXPECT_TRUE(peer.pending_zenz_live_().forced);
+  EXPECT_FALSE(command.output().has_zenz_manual_correction_error());
+  Mock::VerifyAndClearExpectations(converter.get());
+
+  ZenzLiveResponse response;
+  response.ok = false;
+  response.timeout = true;
+  response.debug = "manual:timeout";
+  command.Clear();
+  ASSERT_TRUE(peer.ApplyZenzLiveCorrectionResult(response, &command));
+  EXPECT_FALSE(command.output().zenz_live_correction_applied());
+  EXPECT_EQ(command.output().zenz_manual_correction_error(), "manual:timeout");
+}
+
 
 // A bypass from an existing conversion is transactional and does not reset
 // the temporary composer input mode (e.g. a pending shifted ASCII chunk).
@@ -23477,6 +23654,35 @@ TEST_F(SessionTest, SendKeyDirectInputStateTest) {
   EXPECT_TRUE(SendKey("a", &session, &command));
   EXPECT_SINGLE_SEGMENT("あ", command);
 #endif  // _WIN32
+}
+
+TEST_F(SessionTest, LaunchWordRegisterDialogInDirectInputState) {
+  config::Config config;
+  constexpr absl::string_view kCustomKeymapTable =
+      "status\tkey\tcommand\n"
+      "DirectInput\tCtrl F4\tLaunchWordRegisterDialog\n";
+  config.set_session_keymap(config::Config::CUSTOM);
+  config.set_custom_keymap_table(kCustomKeymapTable);
+
+  MockEngine engine;
+  CreateEngineConverterMock(&engine);
+
+  Session session(engine);
+  auto key_map_manager = std::make_shared<keymap::KeyMapManager>(config);
+  session.SetConfig(config);
+  session.SetKeyMapManager(key_map_manager);
+  InitSessionToDirect(&session);
+
+  commands::Command command;
+  EXPECT_TRUE(TestSendKey("Ctrl F4", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+
+  command.Clear();
+  EXPECT_TRUE(SendKey("Ctrl F4", &session, &command));
+  EXPECT_TRUE(command.output().consumed());
+  EXPECT_EQ(command.output().launch_tool_mode(),
+            commands::Output::WORD_REGISTER_DIALOG);
+  EXPECT_EQ(session.context().state(), ImeContext::DIRECT);
 }
 
 TEST_F(SessionTest, HandlingDirectInputTableAttribute) {

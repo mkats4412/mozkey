@@ -296,6 +296,10 @@
         <translation>Run Zenz correction on uncommitted text (ignore feedback learning)</translation>
     </message>
     <message>
+        <source>ForceZenzTranslateToEnglish</source>
+        <translation>Convert uncommitted text to English with Zenz</translation>
+    </message>
+    <message>
         <source>Delay</source>
         <translation>Delay</translation>
     </message>

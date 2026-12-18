@@ -1570,5 +1570,79 @@ TEST(ZenzAdoptionPolicyTest, RefusesNewOrganizationSuffixAfterNameRepair) {
   EXPECT_EQ(result.action, ZenzAdoptionResult::Action::kReject);
 }
 
+TEST(ZenzAdoptionPolicyTest, AllowsManualRomajiTypoRemoval) {
+  ZenzAdoptionPolicy policy;
+
+  ZenzAdoptionInput input;
+  input.key = "ふぁいrんちゅーにんぐ";
+  input.mozc_value = "ファイrんチューニング";
+  input.zenz_value = "ファインチューニング";
+  input.allow_romaji_typo_removal = false;
+  EXPECT_EQ(policy.Decide(input).action, ZenzAdoptionResult::Action::kReject);
+
+  input.allow_romaji_typo_removal = true;
+  const ZenzAdoptionResult mid_result = policy.Decide(input);
+  EXPECT_EQ(mid_result.action, ZenzAdoptionResult::Action::kAcceptAsIs);
+  EXPECT_EQ(mid_result.value, "ファインチューニング");
+
+  // Trailing single-char romaji typo removal must not trigger truncation guard.
+  ZenzAdoptionInput trailing_input;
+  trailing_input.key = "ふぁいんちゅーにんぐr";
+  trailing_input.mozc_value = "ファインチューニングr";
+  trailing_input.zenz_value = "ファインチューニング";
+  trailing_input.allow_romaji_typo_removal = true;
+  const ZenzAdoptionResult trailing_result = policy.Decide(trailing_input);
+  EXPECT_EQ(trailing_result.action, ZenzAdoptionResult::Action::kAcceptAsIs);
+  EXPECT_EQ(trailing_result.value, "ファインチューニング");
+
+  // Genuine Japanese phrase truncation must still be rejected.
+  ZenzAdoptionInput truncated_input;
+  truncated_input.key = "きょうはいいてんきです";
+  truncated_input.mozc_value = "今日はいい天気です";
+  truncated_input.zenz_value = "今日は";
+  truncated_input.allow_romaji_typo_removal = true;
+  EXPECT_EQ(policy.Decide(truncated_input).action,
+            ZenzAdoptionResult::Action::kReject);
+}
+
+TEST(ZenzAdoptionPolicyTest, AllowsManualOrthographicTransitions) {
+  ZenzAdoptionPolicy policy;
+
+  // Multi-segment Katakana -> Latin rewrite that fails automatic segment
+  // projection must still be rejected for automatic live conversion, but
+  // accepted when explicitly requested by manual full-sentence correction.
+  ZenzAdoptionInput input;
+  input.key = "じぇみにでぎっとはぶをつかう";
+  input.mozc_value = "ジェミニでギットハブを使う";
+  input.zenz_value = "GeminiでGitHubを使う";
+  input.baseline_segments = {
+      {"じぇみにで", "ジェミニで"},
+      {"ぎっとはぶを", "ギットハブを"},
+      {"つかう", "使う"},
+  };
+  input.allow_romaji_typo_removal = false;
+  input.allow_manual_orthographic_transitions = false;
+  const ZenzAdoptionResult auto_result = policy.Decide(input);
+  EXPECT_EQ(auto_result.action, ZenzAdoptionResult::Action::kReject);
+  EXPECT_EQ(auto_result.reason, "orthographic_transition_projection_failed");
+
+  input.allow_romaji_typo_removal = true;
+  input.allow_manual_orthographic_transitions = true;
+  const ZenzAdoptionResult manual_result = policy.Decide(input);
+  EXPECT_EQ(manual_result.action, ZenzAdoptionResult::Action::kAcceptAsIs);
+  EXPECT_EQ(manual_result.value, "GeminiでGitHubを使う");
+
+  // Protected numeric literals and truncation checks still apply in manual
+  // mode.
+  ZenzAdoptionInput truncated_input;
+  truncated_input.key = "きょうはいいてんきです";
+  truncated_input.mozc_value = "今日はいい天気です";
+  truncated_input.zenz_value = "今日は";
+  truncated_input.allow_romaji_typo_removal = true;
+  truncated_input.allow_manual_orthographic_transitions = true;
+  EXPECT_EQ(policy.Decide(truncated_input).action,
+            ZenzAdoptionResult::Action::kReject);
+}
+
 }  // namespace
 }  // namespace mozc::session

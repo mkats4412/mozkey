@@ -37,8 +37,10 @@
 
 namespace {
 
+using ::mozc::zenz::kZenzWireKindManualRequest;
 using ::mozc::zenz::kZenzWireKindRequest;
 using ::mozc::zenz::kZenzWireKindResponse;
+using ::mozc::zenz::kZenzWireKindTranslateToEnglishRequest;
 using ::mozc::zenz::kZenzWireMagic;
 using ::mozc::zenz::kZenzWireStatusError;
 using ::mozc::zenz::kZenzWireStatusOk;
@@ -79,7 +81,7 @@ constexpr uint32_t kMinLlamaReadyWaitMsec = 1500;
 // user, but the scorer still must not trust client-provided lengths/timeouts.
 constexpr uint32_t kMaxPromptBytes = 8192;
 constexpr uint32_t kMaxOutputChars = 256;
-constexpr uint32_t kMaxRequestTimeoutMsec = 5000;
+constexpr uint32_t kMaxRequestTimeoutMsec = 20000;
 constexpr uint32_t kPipeConnectSafetyTimeoutMsec = 1000;
 constexpr uint32_t kPipeIoSafetyTimeoutMsec =
     kMinLlamaReadyWaitMsec + kMaxRequestTimeoutMsec + 1500;
@@ -1625,11 +1627,18 @@ void HandleClient(HANDLE pipe, const Options& options, PipeDeadline deadline) {
 
   if (request_header.magic != kZenzWireMagic ||
       request_header.version != kZenzWireVersion ||
-      request_header.kind != kZenzWireKindRequest) {
+      (request_header.kind != kZenzWireKindRequest &&
+       request_header.kind != kZenzWireKindManualRequest &&
+       request_header.kind != kZenzWireKindTranslateToEnglishRequest)) {
     SendResponse(pipe, request_header.generation, kZenzWireStatusError, 0, "",
                  "bad_request_header", deadline);
     return;
   }
+  const bool is_translate_to_english_request =
+      (request_header.kind == kZenzWireKindTranslateToEnglishRequest);
+  const bool is_manual_request =
+      (request_header.kind == kZenzWireKindManualRequest ||
+       is_translate_to_english_request);
 
   if (request_header.prompt_size == 0) {
     SendResponse(pipe, request_header.generation, kZenzWireStatusError, 0, "",
@@ -1667,6 +1676,72 @@ void HandleClient(HANDLE pipe, const Options& options, PipeDeadline deadline) {
   Debug(L"request gen=" + std::to_wstring(request_header.generation) +
         L" " + RedactedUtf8Bytes(L"prompt", prompt));
 
+  auto resolve_max_tokens =
+      [&options](const mozc::zenz_scorer::OpenAiEndpointConfig& ep) -> int {
+    return ep.max_tokens > 0 ? ep.max_tokens
+                             : options.backend_config.max_tokens;
+  };
+  auto read_optional_env = [](const std::string& name) -> std::string {
+    if (name.empty()) return "";
+    if (const char* val = std::getenv(name.c_str());
+        val != nullptr && val[0] != '\0') {
+      return std::string(val);
+    }
+    return "";
+  };
+
+  if (is_manual_request && options.backend_config.manual.enabled &&
+      !options.backend_config.manual.endpoint.empty()) {
+    using ::mozc::zenz_scorer::OpenAiHttpRequest;
+    using ::mozc::zenz_scorer::OpenAiHttpResponse;
+    using ::mozc::zenz_scorer::OpenAiHttpStatus;
+    using ::mozc::zenz_scorer::PostOpenAiChatCompletion;
+
+    std::string manual_api_key =
+        read_optional_env(options.backend_config.manual.api_key_env);
+    if (manual_api_key.empty()) {
+      if (auto key = mozc::zenz_scorer::LookupVoiceImeApiKey("sarashina");
+          key.has_value()) {
+        manual_api_key = *key;
+      }
+    }
+    if (manual_api_key.empty() &&
+        options.backend_config.manual.endpoint.rfind("https://", 0) == 0) {
+      const DWORD latency = GetTickCount() - start;
+      SendResponse(pipe, request_header.generation, kZenzWireStatusError,
+                   latency, "", "manual_missing_api_key", deadline);
+      return;
+    }
+
+    OpenAiHttpRequest manual_req;
+    manual_req.endpoint = options.backend_config.manual.endpoint;
+    manual_req.model = options.backend_config.manual.model;
+    manual_req.api_key = std::move(manual_api_key);
+    manual_req.zenz_prompt = prompt;
+    manual_req.max_tokens = resolve_max_tokens(options.backend_config.manual);
+    manual_req.timeout_msec = options.backend_config.manual.timeout_msec;
+    manual_req.max_output_chars = max_output_chars;
+    manual_req.manual = true;
+    manual_req.translate_to_english = is_translate_to_english_request;
+    const OpenAiHttpResponse http_resp = PostOpenAiChatCompletion(manual_req);
+
+    const DWORD latency = GetTickCount() - start;
+    if (http_resp.status == OpenAiHttpStatus::kOk) {
+      Debug(L"response gen=" + std::to_wstring(request_header.generation) +
+            L" latency=" + std::to_wstring(latency) +
+            L" " + RedactedUtf8Bytes(L"value", http_resp.value));
+      SendResponse(pipe, request_header.generation, kZenzWireStatusOk, latency,
+                   http_resp.value, http_resp.debug, deadline);
+    } else if (http_resp.status == OpenAiHttpStatus::kTimeout) {
+      SendResponse(pipe, request_header.generation, kZenzWireStatusTimeout,
+                   latency, "", http_resp.debug, deadline);
+    } else {
+      SendResponse(pipe, request_header.generation, kZenzWireStatusError,
+                   latency, "", http_resp.debug, deadline);
+    }
+    return;
+  }
+
   if (options.backend_config.mode ==
       mozc::zenz_scorer::ScorerBackendMode::kOpenAi) {
     using ::mozc::zenz_scorer::OpenAiHttpRequest;
@@ -1681,10 +1756,15 @@ void HandleClient(HANDLE pipe, const Options& options, PipeDeadline deadline) {
       OpenAiHttpRequest primary_req;
       primary_req.endpoint = options.backend_config.primary.endpoint;
       primary_req.model = options.backend_config.primary.model;
+      primary_req.api_key =
+          read_optional_env(options.backend_config.primary.api_key_env);
       primary_req.zenz_prompt = prompt;
-      primary_req.max_tokens = options.backend_config.max_tokens;
+      primary_req.max_tokens =
+          resolve_max_tokens(options.backend_config.primary);
       primary_req.timeout_msec = options.backend_config.primary.timeout_msec;
       primary_req.max_output_chars = max_output_chars;
+      primary_req.manual = is_manual_request;
+      primary_req.translate_to_english = is_translate_to_english_request;
       http_resp = PostOpenAiChatCompletion(primary_req);
       if (http_resp.status == OpenAiHttpStatus::kOk &&
           !http_resp.value.empty()) {
@@ -1719,9 +1799,12 @@ void HandleClient(HANDLE pipe, const Options& options, PipeDeadline deadline) {
       fallback_req.model = options.backend_config.fallback.model;
       fallback_req.api_key = std::move(api_key);
       fallback_req.zenz_prompt = prompt;
-      fallback_req.max_tokens = options.backend_config.max_tokens;
+      fallback_req.max_tokens =
+          resolve_max_tokens(options.backend_config.fallback);
       fallback_req.timeout_msec = options.backend_config.fallback.timeout_msec;
       fallback_req.max_output_chars = max_output_chars;
+      fallback_req.manual = is_manual_request;
+      fallback_req.translate_to_english = is_translate_to_english_request;
       http_resp = PostOpenAiChatCompletion(fallback_req);
     }
 

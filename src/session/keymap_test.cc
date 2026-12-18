@@ -310,6 +310,58 @@ TEST_F(KeyMapTest, ZenzManualCommandAndDelayGrammar) {
                                "Delay(700)|Commit"));
 }
 
+TEST_F(KeyMapTest, CtrlF10DefaultMapsToForceZenzLiveCorrectionWithoutFeedback) {
+  commands::KeyEvent ctrl_f10;
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl F10", &ctrl_f10));
+
+  for (const config::Config::SessionKeymap keymap_style :
+       {config::Config::KOTOERI, config::Config::MSIME, config::Config::ATOK,
+        config::Config::CHROMEOS}) {
+    config::Config config;
+    config.set_session_keymap(keymap_style);
+    KeyMapManager manager(config);
+
+    CompositionState::Commands comp_cmd = CompositionState::NONE;
+    ASSERT_TRUE(manager.GetCommandComposition(ctrl_f10, &comp_cmd))
+        << "keymap=" << keymap_style;
+    EXPECT_EQ(comp_cmd,
+              CompositionState::FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK)
+        << "keymap=" << keymap_style;
+
+    ConversionState::Commands conv_cmd = ConversionState::NONE;
+    ASSERT_TRUE(manager.GetCommandConversion(ctrl_f10, &conv_cmd))
+        << "keymap=" << keymap_style;
+    EXPECT_EQ(conv_cmd,
+              ConversionState::FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK)
+        << "keymap=" << keymap_style;
+  }
+}
+
+TEST_F(KeyMapTest, CtrlF9DefaultMapsToForceZenzTranslateToEnglish) {
+  commands::KeyEvent ctrl_f9;
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl F9", &ctrl_f9));
+
+  for (const config::Config::SessionKeymap keymap_style :
+       {config::Config::KOTOERI, config::Config::MSIME, config::Config::ATOK,
+        config::Config::CHROMEOS}) {
+    config::Config config;
+    config.set_session_keymap(keymap_style);
+    KeyMapManager manager(config);
+
+    CompositionState::Commands comp_cmd = CompositionState::NONE;
+    ASSERT_TRUE(manager.GetCommandComposition(ctrl_f9, &comp_cmd))
+        << "keymap=" << keymap_style;
+    EXPECT_EQ(comp_cmd, CompositionState::FORCE_ZENZ_TRANSLATE_TO_ENGLISH)
+        << "keymap=" << keymap_style;
+
+    ConversionState::Commands conv_cmd = ConversionState::NONE;
+    ASSERT_TRUE(manager.GetCommandConversion(ctrl_f9, &conv_cmd))
+        << "keymap=" << keymap_style;
+    EXPECT_EQ(conv_cmd, ConversionState::FORCE_ZENZ_TRANSLATE_TO_ENGLISH)
+        << "keymap=" << keymap_style;
+  }
+}
+
 TEST_F(KeyMapTest, ZenzConversionOverridesAndInheritsConversion) {
   KeyMapManager manager;
   KeyMapManagerTestPeer peer(manager);
@@ -746,6 +798,9 @@ TEST_F(KeyMapTest, GetName) {
     EXPECT_TRUE(
         manager.GetNameFromCommandDirect(DirectInputState::RECONVERT, &name));
     EXPECT_EQ(name, "Reconvert");
+    EXPECT_TRUE(manager.GetNameFromCommandDirect(
+        DirectInputState::LAUNCH_WORD_REGISTER_DIALOG, &name));
+    EXPECT_EQ(name, "LaunchWordRegisterDialog");
 
     if (isCompositionModeXCommandSupported()) {
       EXPECT_TRUE(manager.GetNameFromCommandDirect(

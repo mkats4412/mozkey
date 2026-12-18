@@ -18,6 +18,7 @@ struct ZenzValidationInput {
   uint32_t min_key_length = 5;
   bool allow_synthetic_candidate = true;
   bool allow_zenz_emoji_changes = false;
+  bool allow_english_translation = false;
 };
 
 struct ZenzValidationResult {

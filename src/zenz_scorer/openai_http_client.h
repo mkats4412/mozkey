@@ -22,6 +22,11 @@ struct OpenAiHttpRequest {
   int max_tokens = 64;
   uint32_t timeout_msec = 1800;
   uint32_t max_output_chars = 256;
+  // True when triggered by explicit manual full-sentence correction (Ctrl+F10).
+  bool manual = false;
+  // True when triggered by explicit manual Japanese-to-English conversion
+  // (Ctrl+F9).
+  bool translate_to_english = false;
   // Optional peer socket watched for closure (POSIX only; -1 disables).
   int cancellation_fd = -1;
 };

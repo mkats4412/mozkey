@@ -521,6 +521,7 @@ class Session {
     // Snapshot manual invocation policy for asynchronous responses.
     bool forced = false;
     bool bypass_automatic_feedback = false;
+    bool translate_to_english = false;
     uint32_t poll_count = 0;
   };
 
@@ -602,7 +603,8 @@ class Session {
   std::string zenz_live_mozc_value_;
   std::string zenz_live_context_class_;
   std::string zenz_live_left_context_;
-  bool zenz_live_fallback_ = false;
+  bool zenz_live_forced_ = false;
+  bool last_cancelled_zenz_forced_ = false;
   commands::Preedit zenz_live_preedit_output_;
 
   // Reading/value spans that were proven by an earlier Mozc presentation and
@@ -823,10 +825,13 @@ class Session {
       mozc::commands::Command* command);
   bool MaybeScheduleZenzLiveCorrection(
       mozc::commands::Command* command, bool forced = false,
-      bool bypass_automatic_feedback = false);
+      bool bypass_automatic_feedback = false,
+      bool translate_to_english = false,
+      absl::string_view translation_source_text = {});
   bool ForceZenzLiveCorrection(
       mozc::commands::Command* command,
       bool bypass_automatic_feedback = false);
+  bool ForceZenzTranslateToEnglish(mozc::commands::Command* command);
   bool ResumeCommandSequence(mozc::commands::Command* command);
   void AttachZenzLiveCorrectionStartCallback(
       mozc::commands::Command* command) const;

@@ -136,30 +136,50 @@ bool IsJapaneseScriptCodepoint(uint32_t cp) {
 // Fallback): allow only fullwidth Japanese readings (ignoring internal
 // __MOZC_ZENZ_PROTECTED_<n>__ placeholders) and reject any halfwidth/ASCII
 // input such as passwords or credit card numbers.
-bool IsAllowedRemoteReading(std::string_view zenz_prompt) {
+// For explicit manual correction (Ctrl+F10, manual == true), allow short stray
+// lowercase ASCII romaji typos (1-2 chars per run, <= 4 total) embedded inside
+// a predominantly Japanese reading (e.g. "ファイrンチューニング"), while still
+// rejecting digits, uppercase ASCII, ASCII symbols/spaces, halfwidth katakana,
+// and 3+ letter ASCII tokens.
+bool IsAllowedRemoteReading(std::string_view zenz_prompt, const bool manual) {
   const ParsedZenzPrompt parsed = ParseZenzPrompt(zenz_prompt);
   const std::string_view reading = parsed.reading_katakana;
   if (reading.empty()) {
     return false;
   }
-  bool has_japanese = false;
+  size_t japanese_chars = 0;
+  size_t ascii_typo_chars = 0;
+  size_t current_ascii_run = 0;
   size_t pos = 0;
   while (pos < reading.size()) {
     if (TrySkipProtectedPlaceholder(reading, &pos)) {
+      current_ascii_run = 0;
       continue;
     }
     uint32_t cp = 0;
     if (!DecodeUtf8Codepoint(reading, &pos, &cp)) {
       return false;
     }
+    if (manual && 'a' <= cp && cp <= 'z') {
+      ++current_ascii_run;
+      ++ascii_typo_chars;
+      if (current_ascii_run > 2 || ascii_typo_chars > 4) {
+        return false;
+      }
+      continue;
+    }
+    current_ascii_run = 0;
     if (IsHalfwidthCodepoint(cp)) {
       return false;
     }
     if (IsJapaneseScriptCodepoint(cp)) {
-      has_japanese = true;
+      ++japanese_chars;
     }
   }
-  return has_japanese;
+  if (ascii_typo_chars > 0) {
+    return japanese_chars >= 2 && japanese_chars > ascii_typo_chars;
+  }
+  return japanese_chars > 0;
 }
 
 }  // namespace
@@ -181,11 +201,71 @@ PosixZenzBackend CreateOpenAiTwoStageBackend(
       return err;
     }
 
-    if (!IsAllowedRemoteReading(request.prompt)) {
+    const bool is_manual_or_translate =
+        request.manual || request.translate_to_english;
+    if (!IsAllowedRemoteReading(request.prompt, is_manual_or_translate)) {
       PosixZenzResponse err;
       err.status = ::mozc::zenz::kZenzWireStatusError;
       err.debug = "blocked_halfwidth_input";
       return err;
+    }
+
+    auto resolve_endpoint_max_tokens =
+        [&config](const OpenAiEndpointConfig& ep) -> int {
+      return ep.max_tokens > 0 ? ep.max_tokens : config.max_tokens;
+    };
+
+    // Stage 0: Manual forced full-composition correction (Ctrl+F10) or
+    // Japanese-to-English conversion (Ctrl+F9), default: Sarashina API
+    // sarashina3.2-mini-thinking. Manual requests do not fall back to
+    // primary/fallback endpoints; on failure/timeout/missing key they return
+    // an error so the composition remains unchanged.
+    if (is_manual_or_translate) {
+      if (!config.manual.enabled || config.manual.endpoint.empty()) {
+        PosixZenzResponse err;
+        err.status = ::mozc::zenz::kZenzWireStatusError;
+        err.debug = "manual_backend_disabled";
+        return err;
+      }
+      std::string manual_api_key;
+      const bool use_fallback_keychain =
+          !config.manual.api_key_env.empty() &&
+          config.manual.api_key_env == config.fallback.api_key_env &&
+          config.manual.api_key_env != config.primary.api_key_env;
+      const std::shared_ptr<FallbackApiKeyProvider>& manual_key_provider =
+          use_fallback_keychain ? key_provider : primary_key_provider;
+      if (manual_key_provider != nullptr) {
+        if (const std::optional<std::string> key =
+                manual_key_provider->GetApiKey();
+            key.has_value()) {
+          manual_api_key = *key;
+        }
+      }
+      if (manual_api_key.empty()) {
+        manual_api_key = ReadOptionalEnv(config.manual.api_key_env);
+      }
+      if (manual_api_key.empty() &&
+          config.manual.endpoint.rfind("https://", 0) == 0) {
+        PosixZenzResponse err;
+        err.status = ::mozc::zenz::kZenzWireStatusError;
+        err.debug = "manual_missing_api_key";
+        return err;
+      }
+      OpenAiHttpRequest manual_req;
+      manual_req.endpoint = config.manual.endpoint;
+      manual_req.model = config.manual.model;
+      manual_req.api_key = std::move(manual_api_key);
+      manual_req.zenz_prompt = request.prompt;
+      manual_req.max_tokens = resolve_endpoint_max_tokens(config.manual);
+      manual_req.timeout_msec = config.manual.timeout_msec;
+      manual_req.max_output_chars = request.max_output_chars;
+      manual_req.manual = true;
+      manual_req.translate_to_english = request.translate_to_english;
+      manual_req.cancellation_fd = request.peer_fd;
+
+      return ToPosixResponse(
+          post_fn(manual_req),
+          request.translate_to_english ? "translate_en" : "manual");
     }
 
     // Stage 1: Primary (default: Sarashina API sarashina3-nano).
@@ -210,9 +290,10 @@ PosixZenzBackend CreateOpenAiTwoStageBackend(
         primary_req.model = config.primary.model;
         primary_req.api_key = std::move(primary_api_key);
         primary_req.zenz_prompt = request.prompt;
-        primary_req.max_tokens = config.max_tokens;
+        primary_req.max_tokens = resolve_endpoint_max_tokens(config.primary);
         primary_req.timeout_msec = config.primary.timeout_msec;
         primary_req.max_output_chars = request.max_output_chars;
+        primary_req.manual = request.manual;
         primary_req.cancellation_fd = request.peer_fd;
 
         OpenAiHttpResponse primary_resp = post_fn(primary_req);
@@ -254,9 +335,10 @@ PosixZenzBackend CreateOpenAiTwoStageBackend(
     fallback_req.model = config.fallback.model;
     fallback_req.api_key = std::move(api_key);
     fallback_req.zenz_prompt = request.prompt;
-    fallback_req.max_tokens = config.max_tokens;
+    fallback_req.max_tokens = resolve_endpoint_max_tokens(config.fallback);
     fallback_req.timeout_msec = config.fallback.timeout_msec;
     fallback_req.max_output_chars = request.max_output_chars;
+    fallback_req.manual = request.manual;
     fallback_req.cancellation_fd = request.peer_fd;
 
     return ToPosixResponse(post_fn(fallback_req), "fallback");

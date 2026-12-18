@@ -22,6 +22,7 @@ struct OpenAiEndpointConfig {
   std::string model;
   uint32_t timeout_msec = 400;
   std::string api_key_env;
+  int max_tokens = 0;  // 0 means inherit ZenzBackendConfig::max_tokens.
 };
 
 struct KeychainConfig {
@@ -30,16 +31,18 @@ struct KeychainConfig {
 };
 
 struct ZenzBackendConfig {
-  ScorerBackendMode mode = ScorerBackendMode::kOpenAi;
+  ScorerBackendMode mode = ScorerBackendMode::kLlamaServer;
   OpenAiEndpointConfig primary;
   OpenAiEndpointConfig fallback;
+  OpenAiEndpointConfig manual;
   KeychainConfig keychain;
   int max_tokens = 64;
 };
 
-// Returns default config with Sarashina (https://api.sarashina.ai,
-// sarashina3-nano) enabled as primary (primary.enabled=true) and OpenAI
-// ChatGPT (gpt-5-luna) configured as the fallback endpoint.
+// Returns default config with local llama-server enabled for normal live
+// conversion (mode=kLlamaServer, primary/fallback disabled) and Sarashina
+// thinking (sarashina3.2-mini-thinking) enabled for explicit manual forced
+// correction (Ctrl+F10).
 ZenzBackendConfig DefaultZenzBackendConfig();
 
 // Resolves the local configuration file path:
@@ -58,20 +61,31 @@ ZenzBackendConfig LoadZenzBackendConfig(std::string_view config_path = {});
 bool ParseZenzBackendConfigJson(std::string_view json,
                                 ZenzBackendConfig* out_config);
 
+// Reads a single provider API key (e.g. "sarashina", "openai") from VoiceIME's
+// shared local key store (~/.voiceime/api_keys.json, or |keys_file_path| if
+// non-empty). Returns std::nullopt if the file or key is absent/invalid.
+std::optional<std::string> LookupVoiceImeApiKey(
+    std::string_view provider_key, std::string_view keys_file_path = {});
+
 // Thread-safe, in-memory cached API key provider.
 // On macOS, queries Security.framework Keychain (SecItemCopyMatching) first,
-// then falls back to the configured environment variable.  On other platforms,
-// reads the configured environment variable.
+// then falls back to the configured environment variable, and finally to
+// VoiceIME's shared ~/.voiceime/api_keys.json when |voiceime_provider_key| is
+// set. On other platforms, reads the environment variable and then the shared
+// key store.
 class FallbackApiKeyProvider final {
  public:
   using KeychainLookupFn = std::function<std::optional<std::string>(
       std::string_view service, std::string_view account)>;
 
   explicit FallbackApiKeyProvider(KeychainConfig keychain_config,
-                                  std::string env_var_name);
+                                  std::string env_var_name,
+                                  std::string voiceime_provider_key = {});
   FallbackApiKeyProvider(KeychainConfig keychain_config,
                          std::string env_var_name,
-                         KeychainLookupFn keychain_lookup);
+                         KeychainLookupFn keychain_lookup,
+                         std::string voiceime_provider_key = {},
+                         std::string voiceime_keys_path = {});
 
   FallbackApiKeyProvider(const FallbackApiKeyProvider&) = delete;
   FallbackApiKeyProvider& operator=(const FallbackApiKeyProvider&) = delete;
@@ -89,6 +103,8 @@ class FallbackApiKeyProvider final {
   KeychainConfig keychain_config_;
   std::string env_var_name_;
   KeychainLookupFn keychain_lookup_;
+  std::string voiceime_provider_key_;
+  std::string voiceime_keys_path_;
   std::mutex mutex_;
   bool initialized_ = false;
   std::optional<std::string> cached_key_;

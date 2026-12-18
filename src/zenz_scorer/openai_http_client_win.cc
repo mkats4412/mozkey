@@ -120,7 +120,7 @@ OpenAiHttpResponse PostOpenAiChatCompletion(const OpenAiHttpRequest& request) {
       request.endpoint.find("sarashina.ai") != std::string::npos;
   const std::string body_json = BuildChatCompletionsRequestJson(
       request.model, request.zenz_prompt, request.max_tokens,
-      use_max_completion_tokens);
+      use_max_completion_tokens, request.manual, request.translate_to_english);
 
   BOOL ok = WinHttpSendRequest(
       req, headers.c_str(), static_cast<DWORD>(headers.size()),

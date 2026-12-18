@@ -190,6 +190,12 @@ std::string ZenzPromptBuilder::Build(
 std::string ZenzPromptBuilder::Build(
     absl::string_view reading_hiragana,
     const ZenzPromptOptions& options) const {
+  return BuildRaw(HiraganaToKatakana(reading_hiragana), options);
+}
+
+std::string ZenzPromptBuilder::BuildRaw(
+    absl::string_view input_text,
+    const ZenzPromptOptions& options) const {
   const std::string left_context =
       SanitizeConditionText(options.left_context, 0);
   const std::string right_context =
@@ -202,7 +208,7 @@ std::string ZenzPromptBuilder::Build(
       SanitizeConditionText(options.style, kMaxZenzConditionChars);
   const std::string settings =
       SanitizeConditionText(options.settings, kMaxZenzConditionChars);
-  const std::string reading_katakana = HiraganaToKatakana(reading_hiragana);
+  const std::string sanitized_input = SanitizeConditionText(input_text, 0);
 
   std::string prompt;
   prompt.reserve(sizeof(kZenzContextBegin) - 1 +
@@ -218,7 +224,7 @@ std::string ZenzPromptBuilder::Build(
                  sizeof(kZenzSettingsBegin) - 1 +
                  settings.size() +
                  sizeof(kZenzReadingBegin) - 1 +
-                 reading_katakana.size() +
+                 sanitized_input.size() +
                  sizeof(kZenzOutputBegin) - 1);
 
   prompt.append(kZenzContextBegin);
@@ -244,7 +250,7 @@ std::string ZenzPromptBuilder::Build(
     prompt.append(settings);
   }
   prompt.append(kZenzReadingBegin);
-  prompt.append(reading_katakana);
+  prompt.append(sanitized_input);
   prompt.append(kZenzOutputBegin);
 
   return prompt;

@@ -29,8 +29,10 @@ namespace mozc {
 namespace zenz_scorer {
 namespace {
 
+using ::mozc::zenz::kZenzWireKindManualRequest;
 using ::mozc::zenz::kZenzWireKindRequest;
 using ::mozc::zenz::kZenzWireKindResponse;
+using ::mozc::zenz::kZenzWireKindTranslateToEnglishRequest;
 using ::mozc::zenz::kZenzWireMagic;
 using ::mozc::zenz::kZenzWireStatusError;
 using ::mozc::zenz::kZenzWireStatusOk;
@@ -474,7 +476,9 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
 
   if (header.magic != kZenzWireMagic ||
       header.version != kZenzWireVersion ||
-      header.kind != kZenzWireKindRequest) {
+      (header.kind != kZenzWireKindRequest &&
+       header.kind != kZenzWireKindManualRequest &&
+       header.kind != kZenzWireKindTranslateToEnglishRequest)) {
     SendResponse(client_fd, header.generation,
                  ErrorResponse("bad_request_header"));
     return true;
@@ -489,6 +493,11 @@ bool PosixZenzScorerServer::HandleClient(int client_fd,
 
   PosixZenzRequest request;
   request.generation = header.generation;
+  request.translate_to_english =
+      (header.kind == kZenzWireKindTranslateToEnglishRequest);
+  request.manual =
+      (header.kind == kZenzWireKindManualRequest ||
+       request.translate_to_english);
   request.timeout_msec = std::clamp<uint32_t>(
       header.timeout_msec == 0 ? kMaxRequestTimeoutMsec
                                : header.timeout_msec,

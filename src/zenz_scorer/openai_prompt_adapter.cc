@@ -379,14 +379,40 @@ ParsedZenzPrompt ParseZenzPrompt(std::string_view prompt) {
 std::string BuildChatCompletionsRequestJson(std::string_view model,
                                             std::string_view zenz_prompt,
                                             int max_tokens,
-                                            bool use_max_completion_tokens) {
+                                            bool use_max_completion_tokens,
+                                            bool manual_correction,
+                                            bool translate_to_english) {
   const ParsedZenzPrompt parsed = ParseZenzPrompt(zenz_prompt);
 
-  constexpr std::string_view kSystemPrompt =
+  constexpr std::string_view kLiveSystemPrompt =
       "あなたは日本語IMEのライブ文脈変換エンジンです。"
       "与えられた「読み(カタカナ)」と前後の文脈から、最も自然な日本語の変換結果のみを出力してください。"
       "制約: 変換後の文字列だけを1行で出力すること。"
       "挨拶、解説、Markdown記号、引用符、改行、前後の文脈の繰り返しは絶対に含めないこと。";
+
+  constexpr std::string_view kManualCorrectionSystemPrompt =
+      "あなたは日本語IMEの確定前センテンス補正エンジンです。"
+      "与えられた「読み(カタカナ)」と前後の文脈から、まずそのまま変換したときに日本語として自然に意味が通るかを確認してください。"
+      "そのままでは意味が通らない・不自然な箇所がある場合は、入力時の脱字（長音「ー」・促音「ッ」・撥音「ン」・拗音・送り仮名などの抜け）、濁点・半濁点の誤り、誤字・打ち間違い・文字の入れ替わり、ローマ字の打ち損じによる余分な英字の混入、助詞や活用の明らかな破綻を文脈から推測し、本来の意図に沿った最も自然な日本語の文全体のみを出力してください。"
+      "（例: ココデリサチシマス → ここでリサーチします / ファイrンチューニング → ファインチューニング / アリガトゴザイマス → ありがとうございます）"
+      "元の文の意味や意図を変えたり不要な文章を付け足したりせず、そのまま意味が自然に通る部分は無理に言い換えず自然な変換結果にしてください。"
+      "制約: 補正後の文字列だけを1行で出力すること。"
+      "挨拶、解説、Markdown記号、引用符、改行、前後の文脈の繰り返しは絶対に含めないこと。";
+
+  constexpr std::string_view kTranslateToEnglishSystemPrompt =
+      "あなたは日本語IMEの確定前テキスト英語化エンジンです。"
+      "与えられた「入力」と前後の文脈から、自然な英語に変換・翻訳した結果のみを出力してください。"
+      "単語や固有名詞・製品名・サービス名（例: ジェミニ → Gemini / ギットハブ → GitHub / 東京 → Tokyo）はその最も一般的な英語表記のみを出力してください。"
+      "文やフレーズ（例: あすは登山に行きます → I am going mountain climbing tomorrow.）は自然で正確な英語の文に翻訳してください。"
+      "元の意味や意図を変えたり、余計な補足や説明を付け足したりしないでください。"
+      "制約: 英語化後の文字列だけを1行で出力すること。"
+      "挨拶、解説、Markdown記号、引用符、改行、前後の文脈の繰り返しは絶対に含めないこと。";
+
+  const std::string_view system_prompt =
+      translate_to_english
+          ? kTranslateToEnglishSystemPrompt
+          : (manual_correction ? kManualCorrectionSystemPrompt
+                               : kLiveSystemPrompt);
 
   std::string user_prompt;
   if (!parsed.left_context.empty()) {
@@ -409,10 +435,10 @@ std::string BuildChatCompletionsRequestJson(std::string_view model,
     user_prompt += parsed.style;
     user_prompt += "\n";
   }
-  user_prompt += "読み: ";
+  user_prompt += translate_to_english ? "入力: " : "読み: ";
   user_prompt += parsed.reading_katakana;
 
-  const int clamped_tokens = std::clamp(max_tokens, 4, 256);
+  const int clamped_tokens = std::clamp(max_tokens, 4, 4096);
 
   std::string body = "{";
   if (!model.empty()) {
@@ -420,11 +446,15 @@ std::string BuildChatCompletionsRequestJson(std::string_view model,
   }
   body += "\"messages\":[";
   body += "{\"role\":\"system\",\"content\":\"" +
-          JsonEscapeUtf8(kSystemPrompt) + "\"},";
+          JsonEscapeUtf8(system_prompt) + "\"},";
   body += "{\"role\":\"user\",\"content\":\"" +
           JsonEscapeUtf8(user_prompt) + "\"}";
   body += "],";
   body += "\"temperature\":0,";
+  if (use_max_completion_tokens &&
+      model.find("thinking") != std::string_view::npos) {
+    body += "\"reasoning_effort\":\"low\",";
+  }
   body += use_max_completion_tokens ? "\"max_completion_tokens\":"
                                     : "\"max_tokens\":";
   body += std::to_string(clamped_tokens) + ",";
@@ -435,7 +465,29 @@ std::string BuildChatCompletionsRequestJson(std::string_view model,
 
 std::string CleanChatCompletionText(std::string_view text,
                                     uint32_t max_output_chars) {
-  std::string_view s = TrimAsciiWhitespace(text);
+  // Strip <think>...</think> reasoning blocks emitted by thinking models.
+  std::string stripped;
+  {
+    constexpr std::string_view kThinkOpen = "<think>";
+    constexpr std::string_view kThinkClose = "</think>";
+    size_t cursor = 0;
+    while (cursor < text.size()) {
+      const size_t open_pos = text.find(kThinkOpen, cursor);
+      if (open_pos == std::string_view::npos) {
+        stripped.append(text.substr(cursor));
+        break;
+      }
+      stripped.append(text.substr(cursor, open_pos - cursor));
+      const size_t close_pos =
+          text.find(kThinkClose, open_pos + kThinkOpen.size());
+      if (close_pos == std::string_view::npos) {
+        // Unclosed <think> block: discard trailing reasoning text.
+        break;
+      }
+      cursor = close_pos + kThinkClose.size();
+    }
+  }
+  std::string_view s = TrimAsciiWhitespace(stripped);
 
   // Strip surrounding markdown code fences if present (e.g. ```\n...\n```).
   if (s.size() >= 6 && s.substr(0, 3) == "```" &&

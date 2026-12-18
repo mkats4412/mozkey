@@ -920,7 +920,6 @@ message Config {
     optional uint32 gap = 22 [default = 5];
     // Empty selects the native system font; UTF-8 family name otherwise.
     optional string font_family = 23 [default = ""];
-    optional uint32 zenz_fallback_color = 24 [default = 0xb85627];
   }
   // Enabled by default only when the setting is absent. An explicitly saved
   // false value continues to be honored for existing user configurations.

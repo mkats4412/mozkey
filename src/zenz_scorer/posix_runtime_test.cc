@@ -24,6 +24,7 @@ namespace {
 using ::mozc::zenz::kZenzWireKindRequest;
 using ::mozc::zenz::kZenzWireKindResponse;
 using ::mozc::zenz::kZenzWireMagic;
+using ::mozc::zenz::kZenzWireStatusError;
 using ::mozc::zenz::kZenzWireStatusOk;
 using ::mozc::zenz::kZenzWireVersion;
 using ::mozc::zenz::ZenzWireRequestHeader;
@@ -262,6 +263,101 @@ TEST(PosixScorerRuntimeTest, CleansUpChildWhenSocketStartFails) {
   EXPECT_FALSE(second.running());
 
   first.Stop();
+  Cleanup(directory);
+}
+
+TEST(PosixScorerRuntimeTest, StartsManualOnlyWhenLlamaServerIsMissing) {
+  const std::string directory = MakeTestDirectory();
+  Cleanup(directory);
+  const std::string socket_path = directory + "/scorer.sock";
+
+  PosixScorerRuntimeOptions options =
+      MakeOptions(socket_path, "/nonexistent/model.gguf");
+  options.llama_server.executable_path = "/nonexistent/llama-server";
+  options.backend_config.mode = ScorerBackendMode::kLlamaServer;
+  options.backend_config.manual.enabled = true;
+  options.backend_config.manual.endpoint =
+      "https://api.sarashina.ai/v1/chat/completions";
+
+  PosixScorerRuntime runtime(std::move(options));
+  std::string error;
+  ASSERT_TRUE(runtime.Start(&error)) << error;
+  EXPECT_TRUE(error.empty());
+  EXPECT_TRUE(runtime.running());
+
+  bool client_ok = false;
+  std::thread client([&]() {
+    const int fd = Connect(socket_path);
+    if (fd < 0) {
+      return;
+    }
+
+    const std::string prompt = "live conversion prompt";
+    ZenzWireRequestHeader request = {};
+    request.magic = kZenzWireMagic;
+    request.version = kZenzWireVersion;
+    request.kind = kZenzWireKindRequest;
+    request.generation = 7;
+    request.timeout_msec = 1500;
+    request.max_output_chars = 32;
+    request.prompt_size = static_cast<uint32_t>(prompt.size());
+
+    if (!WriteAll(fd, &request, sizeof(request)) ||
+        !WriteAll(fd, prompt.data(), prompt.size())) {
+      ::close(fd);
+      return;
+    }
+
+    ZenzWireResponseHeader response = {};
+    if (!ReadAll(fd, &response, sizeof(response))) {
+      ::close(fd);
+      return;
+    }
+    std::string value(response.value_size, '\0');
+    std::string debug(response.debug_size, '\0');
+    if ((!value.empty() && !ReadAll(fd, value.data(), value.size())) ||
+        (!debug.empty() && !ReadAll(fd, debug.data(), debug.size()))) {
+      ::close(fd);
+      return;
+    }
+
+    client_ok = response.magic == kZenzWireMagic &&
+                response.version == kZenzWireVersion &&
+                response.kind == kZenzWireKindResponse &&
+                response.generation == 7 &&
+                response.status == kZenzWireStatusError && value.empty() &&
+                debug == "llama_server_not_running";
+    ::close(fd);
+  });
+
+  EXPECT_TRUE(runtime.ServeOne(2000, &error)) << error;
+  client.join();
+  EXPECT_TRUE(client_ok);
+  EXPECT_TRUE(runtime.running());
+
+  runtime.Stop();
+  EXPECT_FALSE(runtime.running());
+  Cleanup(directory);
+}
+
+TEST(PosixScorerRuntimeTest,
+     FailsStartWhenLlamaServerIsMissingAndManualDisabled) {
+  const std::string directory = MakeTestDirectory();
+  Cleanup(directory);
+  const std::string socket_path = directory + "/scorer.sock";
+
+  PosixScorerRuntimeOptions options =
+      MakeOptions(socket_path, "/nonexistent/model.gguf");
+  options.llama_server.executable_path = "/nonexistent/llama-server";
+  options.backend_config.mode = ScorerBackendMode::kLlamaServer;
+  options.backend_config.manual.enabled = false;
+
+  PosixScorerRuntime runtime(std::move(options));
+  std::string error;
+  EXPECT_FALSE(runtime.Start(&error));
+  EXPECT_EQ(error, "llama_server_not_found");
+  EXPECT_FALSE(runtime.running());
+
   Cleanup(directory);
 }
 

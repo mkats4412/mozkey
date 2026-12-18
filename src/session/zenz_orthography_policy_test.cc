@@ -92,5 +92,37 @@ TEST(ZenzOrthographyPolicyTest, AllowsJapaneseOnlyRewrite) {
   EXPECT_TRUE(policy.Evaluate("彼は点滴です", "彼は天敵です").allow);
 }
 
+TEST(ZenzOrthographyPolicyTest,
+     AllowsStrayLowercaseRomajiRemovalOnlyWhenEnabled) {
+  ZenzOrthographyPolicy policy;
+
+  EXPECT_FALSE(
+      policy.Evaluate("ファイrんチューニング", "ファインチューニング", false)
+          .allow);
+  EXPECT_TRUE(
+      policy.Evaluate("ファイrんチューニング", "ファインチューニング", true)
+          .allow);
+  EXPECT_TRUE(
+      policy.Evaluate("ファイrnチューニング", "ファインチューニング", true)
+          .allow);
+  EXPECT_TRUE(
+      policy.Evaluate("ファイｒんチューニング", "ファインチューニング", true)
+          .allow);
+  EXPECT_TRUE(
+      policy
+          .Evaluate("GitHubでファイrんチューニング",
+                    "GitHubでファインチューニング", true)
+          .allow);
+
+  // Real Latin words, uppercase acronyms, technical tokens, and newly
+  // introduced alphabet runs must still be rejected even when enabled.
+  EXPECT_FALSE(
+      policy.Evaluate("GitHubを使う", "ギットハブを使う", true).allow);
+  EXPECT_FALSE(policy.Evaluate("AIを使う", "エーアイを使う", true).allow);
+  EXPECT_FALSE(
+      policy.Evaluate("GPT-5を使う", "ジーピーティー5を使う", true).allow);
+  EXPECT_FALSE(policy.Evaluate("東京", "Tokyo", true).allow);
+}
+
 }  // namespace
 }  // namespace mozc::session

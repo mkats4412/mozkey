@@ -23,8 +23,10 @@ namespace mozc {
 namespace session {
 namespace {
 
+using ::mozc::zenz::kZenzWireKindManualRequest;
 using ::mozc::zenz::kZenzWireKindRequest;
 using ::mozc::zenz::kZenzWireKindResponse;
+using ::mozc::zenz::kZenzWireKindTranslateToEnglishRequest;
 using ::mozc::zenz::kZenzWireMagic;
 using ::mozc::zenz::kZenzWireStatusOk;
 using ::mozc::zenz::kZenzWireStatusTimeout;
@@ -674,7 +676,11 @@ ZenzLiveResponse ZenzNamedPipeClient::Convert(
   ZenzWireRequestHeader request_header = {};
   request_header.magic = kZenzWireMagic;
   request_header.version = kZenzWireVersion;
-  request_header.kind = kZenzWireKindRequest;
+  request_header.kind =
+      request.translate_to_english
+          ? kZenzWireKindTranslateToEnglishRequest
+          : (request.forced ? kZenzWireKindManualRequest
+                            : kZenzWireKindRequest);
   request_header.generation = request.generation;
   request_header.timeout_msec = request.timeout_msec;
   request_header.max_output_chars = request.max_output_chars;

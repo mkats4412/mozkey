@@ -443,5 +443,34 @@ TEST(ZenzOutputValidatorTest, BlocksDeletionOfExplicitlyRepeatedInput) {
       "よろしくお願いしますお願いします", "よろしくお願いします"));
 }
 
+TEST(ZenzOutputValidatorTest, AllowsEnglishTranslationSentenceAndWord) {
+  ZenzOutputValidator validator;
+
+  // Proper noun: ジェミニ -> Gemini
+  {
+    ZenzValidationInput input;
+    input.key = "じぇみに";
+    input.mozc_value = "ジェミニ";
+    input.zenz_value = "Gemini";
+    input.min_key_length = 0;
+    input.allow_english_translation = true;
+    EXPECT_TRUE(validator.Validate(input).accept);
+  }
+
+  // Full English sentence (> 32 ASCII chars, 80%+ ASCII letters).
+  {
+    ZenzValidationInput input;
+    input.key = "あすはとざんにいきます";
+    input.mozc_value = "あすは登山に行きます";
+    input.zenz_value = "I am going mountain climbing tomorrow.";
+    input.min_key_length = 0;
+    input.allow_english_translation = false;
+    EXPECT_FALSE(validator.Validate(input).accept);
+
+    input.allow_english_translation = true;
+    EXPECT_TRUE(validator.Validate(input).accept);
+  }
+}
+
 }  // namespace
 }  // namespace mozc::session

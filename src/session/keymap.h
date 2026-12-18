@@ -59,6 +59,7 @@ struct DirectInputState {
     COMPOSITION_MODE_HALF_KATAKANA,
     COMPOSITION_MODE_FULL_ALPHANUMERIC,
     COMPOSITION_MODE_HALF_ALPHANUMERIC,
+    LAUNCH_WORD_REGISTER_DIALOG,
     RECONVERT,
   };
 };
@@ -107,6 +108,7 @@ struct CompositionState {
     NONE = 0,
     FORCE_ZENZ_LIVE_CORRECTION,
     FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK,
+    FORCE_ZENZ_TRANSLATE_TO_ENGLISH,
     IME_OFF,
     IME_ON,
     INSERT_CHARACTER,
@@ -159,6 +161,7 @@ struct ConversionState {
     NONE = 0,
     FORCE_ZENZ_LIVE_CORRECTION,
     FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK,
+    FORCE_ZENZ_TRANSLATE_TO_ENGLISH,
     REVERT_ZENZ_TO_MOZC,  // Restore the underlying ordinary conversion.
     BACKSPACE,  // Edit the underlying reading, not the rendered surface.
     IME_OFF,

@@ -31,6 +31,7 @@
 
 #import <Cocoa/Cocoa.h>
 
+#include <cstdlib>
 #include <string>
 
 #include "absl/log/log.h"
@@ -111,6 +112,41 @@ bool LaunchMozcToolInternal(absl::string_view tool_name, absl::string_view error
     // use --fromenv option to specify tool name
     setenv("FLAGS_mode", std::string(tool_name).c_str(), 1);
     toolAppPath = [toolAppPath stringByAppendingPathComponent:@kProductPrefix "Tool.app"];
+  }
+
+  if (@available(macOS 10.15, *)) {
+    NSURL *appURL = [NSURL fileURLWithPath:toolAppPath];
+    if (appURL == nil) {
+      return false;
+    }
+    NSWorkspaceOpenConfiguration *config =
+        [NSWorkspaceOpenConfiguration configuration];
+    NSMutableDictionary<NSString *, NSString *> *env =
+        [NSMutableDictionary dictionary];
+    auto forward_env = [&env](const char *name) {
+      if (const char *val = std::getenv(name); val != nullptr && val[0] != '\0') {
+        NSString *key = [NSString stringWithUTF8String:name];
+        NSString *value = [NSString stringWithUTF8String:val];
+        if (key != nil && value != nil) {
+          env[key] = value;
+        }
+      }
+    };
+    if (tool_name == "word_register_dialog") {
+      forward_env(mozc::kWordRegisterEnvironmentName);
+      forward_env(mozc::kWordRegisterEnvironmentReadingName);
+    } else if (tool_name == "error_message_dialog") {
+      forward_env("FLAGS_error_type");
+    } else if (appName == nil) {
+      forward_env("FLAGS_mode");
+    }
+    if (env.count > 0) {
+      config.environment = env;
+    }
+    [[NSWorkspace sharedWorkspace] openApplicationAtURL:appURL
+                                          configuration:config
+                                      completionHandler:nil];
+    return true;
   }
 
   bool succeeded = [[NSWorkspace sharedWorkspace] launchApplication:toolAppPath];
