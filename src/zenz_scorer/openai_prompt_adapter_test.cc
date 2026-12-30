@@ -104,7 +104,11 @@ TEST(OpenAiPromptAdapterTest, UsesTypoAndOmissionProofreadingPromptForManual) {
   const std::string live_body = BuildChatCompletionsRequestJson(
       "sarashina3-nano", prompt, 64, true, /*manual_correction=*/false);
   EXPECT_NE(live_body.find("ライブ文脈変換エンジン"), std::string::npos);
-  EXPECT_EQ(live_body.find("脱字"), std::string::npos);
+  EXPECT_NE(live_body.find("誤字・脱字修復"), std::string::npos);
+  EXPECT_NE(live_body.find("リクエスト数 → 依頼数 は禁止"), std::string::npos);
+  EXPECT_NE(live_body.find("スルンデナクテ → 読んでなくて は禁止"),
+            std::string::npos);
+  EXPECT_EQ(live_body.find("ローマ字の打ち損じ"), std::string::npos);
   EXPECT_EQ(live_body.find("\"reasoning_effort\""), std::string::npos);
 
   const std::string manual_body = BuildChatCompletionsRequestJson(
@@ -118,6 +122,8 @@ TEST(OpenAiPromptAdapterTest, UsesTypoAndOmissionProofreadingPromptForManual) {
             std::string::npos);
   EXPECT_NE(manual_body.find("脱字"), std::string::npos);
   EXPECT_NE(manual_body.find("誤字"), std::string::npos);
+  EXPECT_NE(manual_body.find("リクエスト数 → 依頼数 は禁止"),
+            std::string::npos);
 
   const std::string translate_prompt =
       "\xEE\xB8\x80" "あすは登山に行きます" "\xEE\xB8\x81";
@@ -133,6 +139,31 @@ TEST(OpenAiPromptAdapterTest, UsesTypoAndOmissionProofreadingPromptForManual) {
   EXPECT_NE(manual_body.find("意味が通らない"), std::string::npos);
   EXPECT_NE(manual_body.find("長音"), std::string::npos);
   EXPECT_NE(manual_body.find("キョウハイイテキデス"), std::string::npos);
+  EXPECT_NE(live_body.find("口語として自然に通じる表現"), std::string::npos);
+  EXPECT_NE(manual_body.find("口語として自然に通じる表現"), std::string::npos);
+}
+
+TEST(OpenAiPromptAdapterTest, ParsesNagamochiHistoryDelimitedPrompt) {
+  const std::string eos(1, '\0');
+  const std::string prompt =
+      "さっき話してた件" + eos +
+      "\xEE\xB8\x80キョウト\xEE\xB8\x81京都" + eos +
+      "\xEE\xB8\x82また\xEE\xB8\x87ね\xEE\xB8\x80アウヨネ\xEE\xB8\x81";
+  const ParsedZenzPrompt parsed = ParseZenzPrompt(prompt);
+  EXPECT_TRUE(parsed.has_zenz_markers);
+  EXPECT_EQ(parsed.recent_history, "さっき話してた件京都");
+  EXPECT_EQ(parsed.left_context, "また");
+  EXPECT_EQ(parsed.right_context, "ね");
+  EXPECT_EQ(parsed.reading_katakana, "アウヨネ");
+
+  const std::string body = BuildChatCompletionsRequestJson(
+      "sarashina3.2v-nano-thinking", prompt, 512, true);
+  EXPECT_NE(body.find("\"model\":\"sarashina3.2v-nano-thinking\""),
+            std::string::npos);
+  EXPECT_NE(body.find("\"reasoning_effort\":\"low\""), std::string::npos);
+  EXPECT_NE(body.find("\"max_completion_tokens\":512"), std::string::npos);
+  EXPECT_NE(body.find("直前の文脈: さっき話してた件京都"), std::string::npos);
+  EXPECT_NE(body.find("読み: アウヨネ"), std::string::npos);
 }
 
 }  // namespace

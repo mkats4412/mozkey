@@ -20,7 +20,7 @@
 namespace mozc::session {
 namespace {
 
-constexpr size_t kMaxContext = 40;
+constexpr size_t kMaxContext = 128;
 constexpr char kReading[] = "\uEE00";
 constexpr char kSurface[] = "\uEE01";
 

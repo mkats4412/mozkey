@@ -9,6 +9,7 @@ namespace mozc {
 namespace zenz_scorer {
 
 struct ParsedZenzPrompt {
+  std::string recent_history;
   std::string left_context;
   std::string right_context;
   std::string reading_katakana;

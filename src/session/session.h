@@ -616,6 +616,8 @@ class Session {
 
   uint32_t zenz_live_generation_ = 0;
   PendingZenzLiveCorrection pending_zenz_live_;
+  absl::Time zenz_continuous_typing_start_ = absl::InfinitePast();
+  absl::Time zenz_last_typing_at_ = absl::InfinitePast();
 
   struct PendingZenzFeedback {
     enum class Action {

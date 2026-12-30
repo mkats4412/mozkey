@@ -886,6 +886,14 @@ ConfigDialog::ConfigDialog()
   QObject::connect(zenzLiveCorrectionRightContextCheckBox,
                    SIGNAL(stateChanged(int)), this,
                    SLOT(SelectZenzRightContextSetting(int)));
+  connect(zenzContinuousTypingGateCheckBox, &QCheckBox::toggled, this,
+          [this](bool checked) {
+            const bool ai_enabled =
+                liveConversionCheckBox->isChecked() &&
+                zenzLiveCorrectionCheckBox->isChecked();
+            zenzMinContinuousTypingLabel->setEnabled(ai_enabled && checked);
+            zenzMinContinuousTypingSpinBox->setEnabled(ai_enabled && checked);
+          });
   for (QCheckBox* option : {zenzFeedbackReuseCheckBox,
                             zenzFeedbackAutoBlockCheckBox,
                             zenzFeedbackMinKeyLengthCheckBox}) {
@@ -7346,6 +7354,17 @@ void ConfigDialog::ConvertFromProto(const config::Config &config) {
       std::min(config.zenz_live_correction_right_context_length(),
                kMaxRightContextLength)));
 
+  SET_CHECKBOX(zenzContinuousTypingGateCheckBox,
+               use_zenz_continuous_typing_gate);
+  zenzMinContinuousTypingSpinBox->setValue(static_cast<int>(
+      std::clamp(config.zenz_min_continuous_typing_msec(), 0u, 5000u)));
+  zenzLiveCorrectionLeftContextLengthSpinBox->setValue(static_cast<int>(
+      std::clamp(config.zenz_live_correction_left_context_length(), 0u, 128u)));
+  zenzLiveCorrectionTimeoutSpinBox->setValue(static_cast<int>(
+      std::clamp(config.zenz_live_correction_timeout_msec(), 100u, 5000u)));
+  SET_CHECKBOX(preservePreeditOnLiveEditKeysCheckBox,
+               preserve_preedit_on_live_edit_keys);
+
   SelectZenzLiveCorrectionSetting(
       static_cast<int>(zenzLiveCorrectionCheckBox->isChecked()));
 
@@ -7754,6 +7773,17 @@ void ConfigDialog::ConvertToProto(config::Config *config) const {
                kMaxRightContextLength)) {
     config->set_zenz_live_correction_right_context_length(right_context_length);
   }
+  GET_CHECKBOX(zenzContinuousTypingGateCheckBox,
+               use_zenz_continuous_typing_gate);
+  config->set_zenz_min_continuous_typing_msec(
+      static_cast<uint32_t>(zenzMinContinuousTypingSpinBox->value()));
+  config->set_zenz_live_correction_left_context_length(
+      static_cast<uint32_t>(
+          zenzLiveCorrectionLeftContextLengthSpinBox->value()));
+  config->set_zenz_live_correction_timeout_msec(
+      static_cast<uint32_t>(zenzLiveCorrectionTimeoutSpinBox->value()));
+  GET_CHECKBOX(preservePreeditOnLiveEditKeysCheckBox,
+               preserve_preedit_on_live_edit_keys);
 
   GET_CHECKBOX(zenzFeedbackRecordingCheckBox, use_zenz_feedback_recording);
   const bool reuse = zenzFeedbackReuseCheckBox->isChecked();
@@ -9352,6 +9382,17 @@ void ConfigDialog::SelectZenzLiveCorrectionSetting(int state) {
               : 0);
   zenzLiveCorrectionMinKeyLengthLabel->setEnabled(enabled);
   zenzLiveCorrectionMinKeyLengthSpinBox->setEnabled(enabled);
+  zenzContinuousTypingGateCheckBox->setEnabled(enabled);
+  const bool continuous_gate =
+      enabled && zenzContinuousTypingGateCheckBox->isChecked();
+  zenzMinContinuousTypingLabel->setEnabled(continuous_gate);
+  zenzMinContinuousTypingSpinBox->setEnabled(continuous_gate);
+  zenzLiveCorrectionLeftContextLengthLabel->setEnabled(true);
+  zenzLiveCorrectionLeftContextLengthSpinBox->setEnabled(true);
+  zenzLiveCorrectionTimeoutLabel->setEnabled(enabled);
+  zenzLiveCorrectionTimeoutSpinBox->setEnabled(enabled);
+  preservePreeditOnLiveEditKeysCheckBox->setEnabled(
+      liveConversionCheckBox->isChecked());
   // Right context and learning also apply to manual AI correction.
   SelectZenzRightContextSetting(
       static_cast<int>(zenzLiveCorrectionRightContextCheckBox->isChecked()));

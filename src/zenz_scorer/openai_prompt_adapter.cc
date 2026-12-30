@@ -299,6 +299,41 @@ std::string TruncateUtf8ByChars(std::string_view input, uint32_t max_chars) {
 ParsedZenzPrompt ParseZenzPrompt(std::string_view prompt) {
   ParsedZenzPrompt parsed;
 
+  // Desktop nagamochi history prepends prior committed turns delimited by
+  // NUL ('\0') bytes before the active query. Separate history turns so their
+  // U+EE00 readings never concatenate into the current query's reading, while
+  // forwarding committed surface text as recent tone/style context.
+  std::string_view active_prompt = prompt;
+  while (!active_prompt.empty() && active_prompt.back() == '\0') {
+    active_prompt.remove_suffix(1);
+  }
+  if (const size_t last_nul = active_prompt.rfind('\0');
+      last_nul != std::string_view::npos) {
+    const std::string_view history_part = active_prompt.substr(0, last_nul);
+    active_prompt = active_prompt.substr(last_nul + 1);
+
+    size_t pos = 0;
+    while (pos < history_part.size()) {
+      const size_t next_nul = history_part.find('\0', pos);
+      const std::string_view turn =
+          next_nul == std::string_view::npos
+              ? history_part.substr(pos)
+              : history_part.substr(pos, next_nul - pos);
+      if (!turn.empty()) {
+        std::string_view surface = turn;
+        if (const size_t out_pos = turn.rfind(kZenzOutputBegin);
+            out_pos != std::string_view::npos) {
+          surface = turn.substr(out_pos + kZenzOutputBegin.size());
+        }
+        if (!surface.empty()) {
+          parsed.recent_history.append(surface);
+        }
+      }
+      if (next_nul == std::string_view::npos) break;
+      pos = next_nul + 1;
+    }
+  }
+
   enum class Field {
     kNone,
     kLeftContext,
@@ -328,10 +363,10 @@ ParsedZenzPrompt ParseZenzPrompt(std::string_view prompt) {
 
   Field current = Field::kNone;
   size_t i = 0;
-  while (i < prompt.size()) {
+  while (i < active_prompt.size()) {
     bool matched = false;
     for (const Marker& marker : kMarkers) {
-      if (prompt.substr(i, marker.token.size()) == marker.token) {
+      if (active_prompt.substr(i, marker.token.size()) == marker.token) {
         parsed.has_zenz_markers = true;
         current = marker.field;
         i += marker.token.size();
@@ -341,7 +376,7 @@ ParsedZenzPrompt ParseZenzPrompt(std::string_view prompt) {
     }
     if (matched) continue;
 
-    const char ch = prompt[i++];
+    const char ch = active_prompt[i++];
     switch (current) {
       case Field::kLeftContext:
         parsed.left_context.push_back(ch);
@@ -371,7 +406,7 @@ ParsedZenzPrompt ParseZenzPrompt(std::string_view prompt) {
   }
 
   if (!parsed.has_zenz_markers) {
-    parsed.reading_katakana = std::string(prompt);
+    parsed.reading_katakana = std::string(active_prompt);
   }
   return parsed;
 }
@@ -387,6 +422,11 @@ std::string BuildChatCompletionsRequestJson(std::string_view model,
   constexpr std::string_view kLiveSystemPrompt =
       "あなたは日本語IMEのライブ文脈変換エンジンです。"
       "与えられた「読み(カタカナ)」と前後の文脈から、最も自然な日本語の変換結果のみを出力してください。"
+      "誤字・脱字修復: そのままでは意味が通らない明らかな入力ミス（長音「ー」・促音「ッ」・撥音「ン」・拗音・送り仮名・助詞の抜け、濁点・半濁点の誤り、1〜2文字の打ち間違いや文字の入れ替わり）に限り、元の読みと音が近い自然な表記へ最小限で修復してよい。"
+      "厳禁: そのまま意味が通る単語を類義語や別語へ言い換えること、カタカナ語・外来語を和語や漢語へ訳すこと（例: リクエスト数 → 依頼数 は禁止）、元の読みと音が大きく異なる別の動詞・名詞へ勝手に差し替えること（例: スルンデナクテ → 読んでなくて は禁止）。"
+      "重要: 入力の読みが示す文体（口語・タメ口・くだけた話し言葉・常体・ですます調・敬語）と語尾は絶対に維持すること。"
+      "口語として自然に通じる表現（例: 〜だよね、〜してる、〜かも、〜じゃん、〜ちゃう、〜なんだ）を勝手に丁寧語・ですます調・書き言葉へ書き換えないこと。"
+      "補助動詞や口語表現（〜てみる、〜ちゃう、〜ください、〜ありがとう、〜こと、〜とき等）を不自然に漢字化せず、自然なひらがな・カタカナ表記にすること。"
       "制約: 変換後の文字列だけを1行で出力すること。"
       "挨拶、解説、Markdown記号、引用符、改行、前後の文脈の繰り返しは絶対に含めないこと。";
 
@@ -395,7 +435,9 @@ std::string BuildChatCompletionsRequestJson(std::string_view model,
       "与えられた「読み(カタカナ)」と前後の文脈から、まずそのまま変換したときに日本語として自然に意味が通るかを確認してください。"
       "そのままでは意味が通らない・不自然な箇所がある場合は、入力時の脱字（長音「ー」・促音「ッ」・撥音「ン」・拗音・送り仮名などの抜け）、濁点・半濁点の誤り、誤字・打ち間違い・文字の入れ替わり、ローマ字の打ち損じによる余分な英字の混入、助詞や活用の明らかな破綻を文脈から推測し、本来の意図に沿った最も自然な日本語の文全体のみを出力してください。"
       "（例: ココデリサチシマス → ここでリサーチします / ファイrンチューニング → ファインチューニング / アリガトゴザイマス → ありがとうございます）"
-      "元の文の意味や意図を変えたり不要な文章を付け足したりせず、そのまま意味が自然に通る部分は無理に言い換えず自然な変換結果にしてください。"
+      "厳禁: そのまま意味が通る単語を類義語や別語へ言い換えること、カタカナ語・外来語を和語や漢語へ訳すこと（例: リクエスト数 → 依頼数 は禁止）、元の読みと音が大きく異なる別の動詞・名詞へ勝手に差し替えること。"
+      "元の文の意味・意図・文体（口語・タメ口・常体・ですます調・敬語）や語尾は絶対に書き換えず、口語として自然に通じる表現を勝手に丁寧語や書き言葉に直さないこと。"
+      "そのまま意味が自然に通る部分は無理に言い換えず自然な変換結果にしてください。"
       "制約: 補正後の文字列だけを1行で出力すること。"
       "挨拶、解説、Markdown記号、引用符、改行、前後の文脈の繰り返しは絶対に含めないこと。";
 
@@ -415,6 +457,11 @@ std::string BuildChatCompletionsRequestJson(std::string_view model,
                                : kLiveSystemPrompt);
 
   std::string user_prompt;
+  if (!parsed.recent_history.empty()) {
+    user_prompt += "直前の文脈: ";
+    user_prompt += parsed.recent_history;
+    user_prompt += "\n";
+  }
   if (!parsed.left_context.empty()) {
     user_prompt += "前の文脈: ";
     user_prompt += parsed.left_context;

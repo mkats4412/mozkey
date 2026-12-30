@@ -2230,6 +2230,84 @@ Default: 600 ms (0.6 seconds).</string>
                   </layout>
                  </widget>
                 </item>
+                <item row="32" column="0" colspan="8">
+                 <widget class="QWidget" name="zenzCustomControlsWidget">
+                  <layout class="QGridLayout" name="zenzCustomControlsLayout">
+                   <property name="leftMargin"><number>0</number></property>
+                   <property name="topMargin"><number>6</number></property>
+                   <property name="rightMargin"><number>0</number></property>
+                   <property name="bottomMargin"><number>6</number></property>
+                   <item row="0" column="0" colspan="2">
+                    <widget class="QCheckBox" name="zenzContinuousTypingGateCheckBox">
+                     <property name="toolTip">
+                      <string>書き始めから指定時間以上連続タイプし、かつカーソルが末尾にある場合のみ自動 AI 補正を発火します。</string>
+                     </property>
+                     <property name="text">
+                      <string>連続入力かつカーソル末尾時のみ自動 AI 補正を発火</string>
+                     </property>
+                    </widget>
+                   </item>
+                   <item row="1" column="0">
+                    <widget class="QLabel" name="zenzMinContinuousTypingLabel">
+                     <property name="text">
+                      <string>最小連続入力時間</string>
+                     </property>
+                    </widget>
+                   </item>
+                   <item row="1" column="1">
+                    <widget class="QSpinBox" name="zenzMinContinuousTypingSpinBox">
+                     <property name="minimum"><number>0</number></property>
+                     <property name="maximum"><number>5000</number></property>
+                     <property name="singleStep"><number>100</number></property>
+                     <property name="value"><number>1500</number></property>
+                     <property name="suffix"><string> ms</string></property>
+                    </widget>
+                   </item>
+                   <item row="2" column="0">
+                    <widget class="QLabel" name="zenzLiveCorrectionLeftContextLengthLabel">
+                     <property name="text">
+                      <string>カーソル前の文脈文字数</string>
+                     </property>
+                    </widget>
+                   </item>
+                   <item row="2" column="1">
+                    <widget class="QSpinBox" name="zenzLiveCorrectionLeftContextLengthSpinBox">
+                     <property name="minimum"><number>0</number></property>
+                     <property name="maximum"><number>128</number></property>
+                     <property name="singleStep"><number>8</number></property>
+                     <property name="value"><number>128</number></property>
+                     <property name="suffix"><string> 文字</string></property>
+                    </widget>
+                   </item>
+                   <item row="3" column="0">
+                    <widget class="QLabel" name="zenzLiveCorrectionTimeoutLabel">
+                     <property name="text">
+                      <string>AI 補正のタイムアウト</string>
+                     </property>
+                    </widget>
+                   </item>
+                   <item row="3" column="1">
+                    <widget class="QSpinBox" name="zenzLiveCorrectionTimeoutSpinBox">
+                     <property name="minimum"><number>100</number></property>
+                     <property name="maximum"><number>5000</number></property>
+                     <property name="singleStep"><number>100</number></property>
+                     <property name="value"><number>2500</number></property>
+                     <property name="suffix"><string> ms</string></property>
+                    </widget>
+                   </item>
+                   <item row="4" column="0" colspan="2">
+                    <widget class="QCheckBox" name="preservePreeditOnLiveEditKeysCheckBox">
+                     <property name="toolTip">
+                      <string>ライブ変換・AI 補正表示中に Backspace / Delete / 右矢印を押したとき、変換前のひらがなを維持し自動再変換しません。</string>
+                     </property>
+                     <property name="text">
+                      <string>Backspace / Delete / 右矢印で変換前のひらがなを維持（自動再変換しない）</string>
+                     </property>
+                    </widget>
+                   </item>
+                  </layout>
+                 </widget>
+                </item>
                 <item row="33" column="0" colspan="8">
                  <layout class="QVBoxLayout" name="aiCorrectionLearningLayout">
                   <property name="spacing"><number>5</number></property>

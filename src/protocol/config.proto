@@ -498,7 +498,7 @@ message Config {
   // after normal live conversion has been computed. Normally the Mozc result is
   // already visible during this delay; deferred presentation can keep the
   // previous preedit visible instead.
-  optional uint32 zenz_live_correction_delay_msec = 1004 [default = 700];
+  optional uint32 zenz_live_correction_delay_msec = 1004 [default = 1500];
 
   // Keep the pre-Zenz preedit visible while Zenz live correction is pending.
   // Mozc conversion still runs first and remains the validation baseline and
@@ -515,14 +515,26 @@ message Config {
       [default = 250];
 
   // Timeout in milliseconds for one zenz live correction request.
-  optional uint32 zenz_live_correction_timeout_msec = 1005 [default = 180];
+  optional uint32 zenz_live_correction_timeout_msec = 1005 [default = 2500];
+
+  // Require continuous typing from composition start and caret at the end of
+  // composition before scheduling automatic AI live correction.
+  optional bool use_zenz_continuous_typing_gate = 1090 [default = false];
+
+  // Minimum continuous typing duration in milliseconds required when
+  // use_zenz_continuous_typing_gate is enabled.
+  optional uint32 zenz_min_continuous_typing_msec = 1091 [default = 1500];
+
+  // Keep unconverted hiragana and suppress automatic live re-conversion when
+  // pressing Backspace, Delete, or Right arrow during live conversion.
+  optional bool preserve_preedit_on_live_edit_keys = 1092 [default = false];
 
   // Minimum reading length in Unicode characters before zenz is allowed to run.
   optional uint32 zenz_live_correction_min_key_length = 1006 [default = 2];
 
   // Maximum left context length in Unicode characters.
   // The runtime sanitizer may further drop this context when it looks sensitive.
-  optional uint32 zenz_live_correction_left_context_length = 1007 [default = 24];
+  optional uint32 zenz_live_correction_left_context_length = 1007 [default = 128];
 
   // Allow zenz output not found in Mozc candidates to be shown as a synthetic
   // live preedit. v0 uses this only for live preedit display, not dictionary

@@ -274,22 +274,23 @@ constexpr uint32_t kDefaultLiveConversionMinKeyLength = 2;
 constexpr uint32_t kMinLiveConversionMinKeyLength = 1;
 constexpr uint32_t kMaxLiveConversionMinKeyLength = 20;
 
-constexpr uint32_t kDefaultZenzLiveCorrectionDelayMsec = 700;
-constexpr uint32_t kDefaultZenzLiveCorrectionTimeoutMsec = 180;
+constexpr uint32_t kDefaultZenzLiveCorrectionDelayMsec = 1500;
+constexpr uint32_t kDefaultZenzLiveCorrectionTimeoutMsec = 2500;
+constexpr uint32_t kZenzContinuousTypingGapLimitMsec = 1500;
 constexpr uint32_t kDefaultZenzLiveCorrectionPollMsec = 24;
 constexpr uint32_t kDefaultZenzLiveCorrectionMinKeyLength = 2;
 constexpr uint32_t kMinZenzDeferredPresentationTimeoutMsec = 50;
 constexpr uint32_t kMaxZenzDeferredPresentationTimeoutMsec = 3000;
 constexpr uint32_t kMaxZenzLiveCorrectionRightContextLength = 128;
 constexpr uint32_t kMaxZenzLiveCorrectionDelayMsec = 5000;
-constexpr uint32_t kMaxZenzLiveCorrectionTimeoutMsec = 1000;
+constexpr uint32_t kMaxZenzLiveCorrectionTimeoutMsec = 5000;
 
 // This is not the model inference timeout.  It is the maximum time the session
 // keeps polling the async worker after the request has been submitted.  Cold
 // start may include scorer process launch, pipe creation, llama-server startup,
 // ready probing, and then the actual completion request.  Since this path is
 // async, a longer poll window does not block the IME thread.
-constexpr uint32_t kZenzLiveCorrectionAsyncWaitMsec = 3000;
+constexpr uint32_t kZenzLiveCorrectionAsyncWaitMsec = 4000;
 constexpr uint32_t kForcedZenzLiveCorrectionTimeoutMsec = 15000;
 constexpr uint32_t kForcedZenzLiveCorrectionAsyncWaitMsec = 16000;
 
@@ -1774,6 +1775,18 @@ bool TryUnboundCapsShiftText(const ImeContext& context,
 bool IsPlainBackspaceKey(const commands::KeyEvent& key) {
   return key.has_special_key() &&
          key.special_key() == commands::KeyEvent::BACKSPACE &&
+         key.modifier_keys_size() == 0;
+}
+
+bool IsPlainDeleteKey(const commands::KeyEvent& key) {
+  return key.has_special_key() &&
+         key.special_key() == commands::KeyEvent::DEL &&
+         key.modifier_keys_size() == 0;
+}
+
+bool IsPlainRightKey(const commands::KeyEvent& key) {
+  return key.has_special_key() &&
+         key.special_key() == commands::KeyEvent::RIGHT &&
          key.modifier_keys_size() == 0;
 }
 
@@ -3874,6 +3887,12 @@ bool Session::SendKeyConversionState(commands::Command* command) {
       command->input().key(), is_prediction, live_keymap_active, zenz_visible,
       &specialized_override, &command_sequence);
   if (!result) {
+    if (context_->GetConfig().preserve_preedit_on_live_edit_keys() &&
+        live_conversion_active_ && live_keymap_active &&
+        IsPlainDeleteKey(command->input().key())) {
+      DiscardPendingZenzFeedback("delete_after_zenz");
+      return Delete(command);
+    }
     result = TryUnboundCapsShiftText(*context_, command, &command_sequence);
   }
   if (!result || command_sequence.empty()) {
@@ -3976,6 +3995,21 @@ bool Session::SendKeyConversionState(commands::Command* command) {
       // deferred Zenz presentation before it is cleared so it can restore the
       // actually visible preedit rather than the hidden Mozc result.
       return Backspace(command);
+    }
+
+    if (context_->GetConfig().preserve_preedit_on_live_edit_keys() &&
+        live_keymap_active && IsPlainDeleteKey(input_key) &&
+        !specialized_override) {
+      DiscardPendingZenzFeedback("delete_after_zenz");
+      return Delete(command);
+    }
+
+    if (context_->GetConfig().preserve_preedit_on_live_edit_keys() &&
+        live_keymap_active && IsPlainRightKey(input_key) &&
+        !specialized_override) {
+      DiscardPendingZenzFeedback("right_after_zenz");
+      CancelLiveConversionForEditing();
+      return MoveCursorRight(command);
     }
 
     // In deferred-presentation mode, Enter must commit only the preedit the
@@ -5123,6 +5157,8 @@ void Session::ClearLiveConversionState() {
 
 void Session::CancelLiveConversionForEditing() {
   manual_zenz_commit_on_next_input_ = false;
+  zenz_continuous_typing_start_ = absl::InfinitePast();
+  zenz_last_typing_at_ = absl::InfinitePast();
   if (HasDeferredZenzLivePresentation()) {
     RestoreDeferredZenzLivePresentationForEditing();
     pending_live_conversion_presentation_.reset();
@@ -8783,6 +8819,24 @@ bool Session::MaybeScheduleZenzLiveCorrection(
     return false;
   }
 
+  if (!forced && config.use_zenz_continuous_typing_gate()) {
+    if (context_->composer().GetCursor() != context_->composer().GetLength()) {
+      ZenzDebugOutput("[zenz] skip cursor_not_at_end");
+      return false;
+    }
+    const uint32_t min_continuous_msec = std::min<uint32_t>(
+        config.zenz_min_continuous_typing_msec(),
+        kMaxZenzLiveCorrectionDelayMsec);
+    if (min_continuous_msec > 0 &&
+        (zenz_continuous_typing_start_ == absl::InfinitePast() ||
+         zenz_last_typing_at_ == absl::InfinitePast() ||
+         (zenz_last_typing_at_ - zenz_continuous_typing_start_) <
+             absl::Milliseconds(min_continuous_msec))) {
+      ZenzDebugOutput("[zenz] skip continuous_typing_too_short");
+      return false;
+    }
+  }
+
   const uint32_t left_context_len =
       GetZenzLiveCorrectionLeftContextLength(config);
   const uint32_t right_context_len =
@@ -10417,6 +10471,19 @@ bool Session::InsertCharacter(commands::Command* command) {
   if (!command->input().has_key()) {
     LOG(ERROR) << "No key event";
     return false;
+  }
+
+  {
+    const absl::Time now = Clock::GetAbslTime();
+    if (context_->state() == ImeContext::PRECOMPOSITION ||
+        context_->composer().Empty() ||
+        zenz_continuous_typing_start_ == absl::InfinitePast() ||
+        zenz_last_typing_at_ == absl::InfinitePast() ||
+        (now - zenz_last_typing_at_) >
+            absl::Milliseconds(kZenzContinuousTypingGapLimitMsec)) {
+      zenz_continuous_typing_start_ = now;
+    }
+    zenz_last_typing_at_ = now;
   }
 
   // Keymap dispatch uses the original event. The effective insertion mode
@@ -12636,9 +12703,10 @@ bool Session::Delete(commands::Command* command) {
   if (context_->mutable_composer()->Empty()) {
     SetStateToPredompositionAndCancel(context_.get());
     Output(command);
-  } else if (length != context_->composer().GetLength()
-                 ? ScheduleEditedReading(command)
-                 : MaybeStartLiveConversionAfterEditing(command)) {
+  } else if (!context_->GetConfig().preserve_preedit_on_live_edit_keys() &&
+             (length != context_->composer().GetLength()
+                  ? ScheduleEditedReading(command)
+                  : MaybeStartLiveConversionAfterEditing(command))) {
     return true;
   } else if (Suggest(command->input())) {
     Output(command);
@@ -12763,6 +12831,24 @@ bool Session::Backspace(commands::Command* command) {
   ClearPendingRerankedPreeditCommitAfterConvertCancel();
 
   command->mutable_output()->set_consumed(true);
+  if (context_->GetConfig().preserve_preedit_on_live_edit_keys()) {
+    CancelLiveConversionForEditing();
+    context_->mutable_composer()->Backspace();
+    ClearUndoContext();
+    if (context_->mutable_composer()->Empty()) {
+      SetStateToPredompositionAndCancel(context_.get());
+      Output(command);
+      return true;
+    }
+    pending_live_conversion_presentation_.reset();
+    if (Suggest(command->input())) {
+      Output(command);
+    } else {
+      OutputComposition(command);
+    }
+    return true;
+  }
+
   std::string expected_key, expected_raw;
   // A later deletion may arrive without the field restriction, even if
   // the first deletion only removed a particle and scheduled no timer.

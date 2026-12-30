@@ -24,9 +24,9 @@ TEST(NagamochiHistoryTest, StageTwoQueryOmitsAbsentContext) {
             "\uEE00キョウトデハタラク\uEE01");
   EXPECT_EQ(NagamochiHistory::Query("あう", "また ", "日"),
             "\uEE02また　\uEE07日\uEE00アウ\uEE01");
-  EXPECT_EQ(NagamochiHistory::Query("なまえ", "甲" + std::string(40,'x'),
-                                     std::string(40,'y') + "乙"),
-            "\uEE02" + std::string(40,'x') + "\uEE07" + std::string(40,'y') +
+  EXPECT_EQ(NagamochiHistory::Query("なまえ", "甲" + std::string(128,'x'),
+                                     std::string(128,'y') + "乙"),
+            "\uEE02" + std::string(128,'x') + "\uEE07" + std::string(128,'y') +
                 "\uEE00ナマエ\uEE01");
 }
 
