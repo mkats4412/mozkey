@@ -36,6 +36,14 @@ jobs:
         run: |
           python tools\check_no_network_symbols.py
 
+      - name: Test Windows diagnostic and offline policies with synthetic data
+        shell: pwsh
+        run: |
+          foreach ($suite in @('test_mozkey_diagnostic_policy.py', 'test_windows_product_offline.py', 'test_mozkey_sandbox_evidence.py')) {
+            python -I -B -X utf8 -m unittest discover -s tools/tests -p $suite -v
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
   config_tests:
     name: Offline config tests
     runs-on: windows-2025
@@ -87,6 +95,18 @@ jobs:
           path: src/third_party_cache
           key: update_deps-${{ runner.os }}-${{ hashFiles('src/build_tools/update_deps.py') }}
 
+      - name: Prepare daily dictionary
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\tools\dictionary\prepare_daily_dictionary.ps1
+
+      - name: Stage verified nagamochi Stage 2 model
+        run: python -I -B tools/zenz_runtime/stage_nagamochi.py --download
+
       - name: Pin Bazel to Visual Studio 2022
         shell: pwsh
         run: |
@@ -129,11 +149,6 @@ jobs:
         working-directory: .\src
         run: |
           python build_tools/build_qt.py --release --confirm_license
-
-      - name: Delete Qt src to save disk space
-        shell: cmd
-        working-directory: .\src
-        run: |
 
       - name: Prepare CRT redist directory expected by WiX
         shell: pwsh
@@ -201,12 +216,12 @@ jobs:
       - name: Check Bazel output network DLL imports
         shell: pwsh
         run: |
-          python tools\check_no_network_imports.py --root src\bazel-bin
+          python tools\check_no_network_imports.py --require-targets --root src\bazel-bin
 
       - name: Check Bazel output string markers
         shell: pwsh
         run: |
-          python tools\check_no_network_strings.py --root src\bazel-bin
+          python tools\check_no_network_strings.py --require-targets --root src\bazel-bin
 
       - name: Extract MSI
         shell: pwsh
@@ -222,18 +237,18 @@ jobs:
             exit $LASTEXITCODE
           }
 
-          Get-ChildItem $extractDir -Recurse -Include "mozc*.exe","mozc*.dll" |
+          Get-ChildItem $extractDir -Recurse -Include "mozc*.exe","mozc*.dll","mozkey_*.exe","mozkey_*.dll" |
             Select-Object FullName
 
       - name: Check MSI-extracted network DLL imports
         shell: pwsh
         run: |
-          python tools\check_no_network_imports.py --root msi_extract
+          python tools\check_no_network_imports.py --require-targets --root msi_extract
 
       - name: Check MSI-extracted string markers
         shell: pwsh
         run: |
-          python tools\check_no_network_strings.py --root msi_extract
+          python tools\check_no_network_strings.py --require-targets --root msi_extract
 
       - name: Upload MSI
         uses: actions/upload-artifact@v7

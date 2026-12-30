@@ -114,27 +114,28 @@ std::wstring StatusText(ConversionDisplayStatus state,
     switch (state) {
       case ConversionDisplayStatus::kMozc: return L"M";
       case ConversionDisplayStatus::kZenzPending: return L"…";
-      case ConversionDisplayStatus::kZenz: return L"Z";
+      case ConversionDisplayStatus::kZenz: return L"A";
       case ConversionDisplayStatus::kReading: return L"あ";
       default: return L"";
     }
   }
   switch (state) {
     case ConversionDisplayStatus::kMozc: return L"Mozc";
-    case ConversionDisplayStatus::kZenzPending: return L"Zenz…";
-    case ConversionDisplayStatus::kZenz: return L"Zenz";
+    case ConversionDisplayStatus::kZenzPending: return L"AI…";
+    case ConversionDisplayStatus::kZenz: return L"AI";
     case ConversionDisplayStatus::kReading: return L"入力中";
     default: return L"";
   }
 }
 
-// The saved width is a minimum for text labels; otherwise Zenz… can be
+// The saved width is a minimum for text labels; otherwise AI… can be
 // truncated on non-100% DPI displays. The circle always has fixed diameter.
 int RecommendedWidth(HWND hwnd, uint32_t dpi, int height,
                      const config::Config::ConversionStatusIndicatorStyle& style,
                      ConversionDisplayStatus state) {
-  const int minimum = std::clamp(::MulDiv(static_cast<int>(style.width()),
-                                           static_cast<int>(dpi), 96), 12, 240);
+  const int minimum = std::clamp(
+      ::MulDiv(ConversionStatusHorizontalMinimumWidth(state, style),
+               static_cast<int>(dpi), 96), 12, 240);
   if (style.shape() == config::Config::CONVERSION_STATUS_CIRCLE) return height;
   const std::wstring label = StatusText(state, style.label());
   if (label.empty()) return minimum;

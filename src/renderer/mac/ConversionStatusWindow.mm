@@ -43,15 +43,15 @@ NSString* Label(ConversionDisplayStatus status,
     switch (status) {
       case ConversionDisplayStatus::kMozc: return @"M";
       case ConversionDisplayStatus::kZenzPending: return @"…";
-      case ConversionDisplayStatus::kZenz: return @"Z";
+      case ConversionDisplayStatus::kZenz: return @"A";
       case ConversionDisplayStatus::kReading: return @"あ";
       default: return @"";
     }
   }
   switch (status) {
     case ConversionDisplayStatus::kMozc: return @"Mozc";
-    case ConversionDisplayStatus::kZenzPending: return @"Zenz…";
-    case ConversionDisplayStatus::kZenz: return @"Zenz";
+    case ConversionDisplayStatus::kZenzPending: return @"AI…";
+    case ConversionDisplayStatus::kZenz: return @"AI";
     case ConversionDisplayStatus::kReading: return @"入力中";
     default: return @"";
   }
@@ -186,7 +186,8 @@ bool ConversionStatusWindow::Update(const commands::RendererCommand& command,
   const CGFloat thickness = std::clamp<CGFloat>(style.height(), 12, 100);
   CGFloat h = thickness;
   CGFloat w = style.shape() == config::Config::CONVERSION_STATUS_CIRCLE
-      ? thickness : std::clamp<CGFloat>(style.width(), 12, 240);
+      ? thickness : std::clamp<CGFloat>(
+            ConversionStatusHorizontalMinimumWidth(state, style), 12, 240);
   const auto display_mode =
       style.shape() == config::Config::CONVERSION_STATUS_CIRCLE &&
       style.label() == config::Config::CONVERSION_STATUS_FULL_LABEL

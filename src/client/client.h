@@ -128,6 +128,8 @@ class Client : public ClientInterface {
 
   bool IsDirectModeCommand(const commands::KeyEvent& key) const override;
 
+  bool GetLocalLexiconReport(config::Config* config,
+                             commands::LocalLexiconReport* report) override;
   bool GetConfig(config::Config* config) override;
   bool SetConfig(const config::Config& config) override;
   commands::Output::ConfigUpdateResult CompareAndSetConfig(
@@ -137,6 +139,7 @@ class Client : public ClientInterface {
       absl::string_view reading, uint32_t max_entries_per_source,
       commands::DictionaryCostLookupResult* result);
 
+  bool ClearNagamochiHistory() override;
   bool ClearUserHistory() override;
   bool ClearUserPrediction() override;
   bool ClearUnusedUserPrediction() override;

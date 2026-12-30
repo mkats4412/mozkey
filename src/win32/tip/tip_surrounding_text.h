@@ -66,6 +66,22 @@ struct TipSurroundingTextInfo {
   // Audio-only veto from the current synchronous TSF read. Missing scope
   // information does not veto playback; it is not proof of a safe field.
   bool typing_sound_scope_blocked = false;
+  bool local_lexicon_normal_input = false;
+  // Unavailable means the scope query failed. A successfully read empty
+  // list is distinct from both failure and an explicit veto.
+  enum class ScopeStatus { kUnavailable, kUnspecified, kOrdinary, kRestricted };
+  ScopeStatus scope_status = ScopeStatus::kUnavailable;
+  bool AllowsMitsume() const;
+
+  // GetValue itself returned E_FAIL. This is still kUnavailable.
+  bool scope_value_read_failed = false;
+  bool CanCheckMitsumePreedit(
+      const std::vector<InputScope>& cached_scopes) const;
+
+  // Legacy verified_empty_surroundings requires explicit, supported scopes.
+  bool allows_empty_context = false;
+
+  void SetInputScopes(const std::vector<InputScope>& input_scopes);
 };
 
 class TipSurroundingText {
@@ -128,6 +144,10 @@ class TipSurroundingText {
 
 class TipSurroundingTextUtil {
  public:
+  // Both reads must agree. Only the generic read includes the selection.
+  static bool VerifiedEmptySurroundings(const TipSurroundingTextInfo& generic,
+                                        const TipSurroundingTextInfo& extended);
+
   // Returns true when |text| contains a TSF embedded-object marker.
   static bool ContainsEmbeddedObject(std::wstring_view text);
 

@@ -66,6 +66,22 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "local_lexicon_id",
+    hdrs = ["local_lexicon_id.h"],
+    visibility = ["//:__subpackages__"],
+)
+
+mozc_cc_library(
+    name = "local_lexicon_config",
+    hdrs = ["local_lexicon_config.h"],
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":local_lexicon_id",
+        "//protocol:config_cc_proto",
+    ],
+)
+
+mozc_cc_library(
     name = "external_dictionary_config",
     srcs = ["external_dictionary_config.cc"],
     hdrs = ["external_dictionary_config.h"],
@@ -73,18 +89,32 @@ mozc_cc_library(
     deps = ["//protocol:config_cc_proto"],
 )
 
+# Follow the package switches. Never infer the default from leftover files.
+_MITSUME_DEFAULT = select({
+    "//mac/installer/mitsume_runtime:enabled": ["MOZKEY_MITSUME_DEFAULT_ON"],
+    "//win32/installer:with_mitsume_nano": ["MOZKEY_MITSUME_DEFAULT_ON"],
+    "//conditions:default": [],
+}) + select({
+    "//mac/installer/mitsume_runtime:with_medium": ["MOZKEY_MITSUME_DEFAULT_MEDIUM"],
+    "//win32/installer:with_mitsume_medium": ["MOZKEY_MITSUME_DEFAULT_MEDIUM"],
+    "//conditions:default": [],
+})
+
 mozc_cc_library(
     name = "config_handler",
     srcs = ["config_handler.cc"],
     hdrs = ["config_handler.h"],
+    local_defines = _MITSUME_DEFAULT,
     textual_hdrs = ["english_preset_catalog.inc"],
     visibility = [
         "//:__subpackages__",
     ],
     deps = [
+        ":local_lexicon_config",
         ":roman_table_presets",
         "//base:clock",
         "//base:config_file_stream",
+        "//base:file_util",
         "//base:hash",
         "//base:port",
         "//base:system_util",
@@ -96,10 +126,12 @@ mozc_cc_library(
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/synchronization",
         "@com_google_absl//absl/time",
+        "@com_google_protobuf//:protobuf",
     ] + mozc_select(windows = [
         "//base/win32:wide_char",
         "//base/win32:win_sandbox",
@@ -111,9 +143,11 @@ mozc_cc_test(
     size = "small",
     srcs = ["config_handler_test.cc"],
     data = ["//data/test/config:config_test_data"],
+    local_defines = _MITSUME_DEFAULT,
     deps = [
         ":config_handler",
         ":external_dictionary_config",
+        ":local_lexicon_config",
         "//base:clock",
         "//base:clock_mock",
         "//base:file_util",

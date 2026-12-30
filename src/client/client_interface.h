@@ -151,6 +151,10 @@ class ClientInterface {
   virtual bool IsDirectModeCommand(const commands::KeyEvent& key) const = 0;
 
   // Get/Set config data
+  virtual bool GetLocalLexiconReport(config::Config*,
+                                     commands::LocalLexiconReport*) {
+    return false;
+  }
   virtual bool GetConfig(config::Config* config) = 0;
   virtual bool SetConfig(const config::Config& config) = 0;
 
@@ -162,6 +166,7 @@ class ClientInterface {
   }
 
   // Clear history data
+  virtual bool ClearNagamochiHistory() = 0;
   virtual bool ClearUserHistory() = 0;
   virtual bool ClearUserPrediction() = 0;
   virtual bool ClearUnusedUserPrediction() = 0;

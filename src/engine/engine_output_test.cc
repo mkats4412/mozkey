@@ -38,6 +38,7 @@
 #include <utility>
 
 #include "absl/strings/string_view.h"
+#include "base/port.h"
 #include "base/text_normalizer.h"
 #include "base/util.h"
 #include "composer/composer.h"
@@ -840,6 +841,33 @@ TEST(EngineOutputTest, FillShortcuts) {
             kDigits.substr(2, 1));
 }
 
+TEST(EngineOutputTest, FixedPageGuideUsesCapacityAndAbsoluteFocus) {
+  commands::CandidateWindow window;
+  window.set_page_size(9);
+  window.set_size(20);
+  for (int i = 0; i < 20; ++i) {
+    window.set_focused_index(i);
+    window.clear_footer();
+    ASSERT_TRUE(output::FillFooter(commands::CONVERSION, &window, true));
+    EXPECT_EQ(window.footer().page_guide(),
+              i < 9 ? "1/3" : (i < 18 ? "2/3" : "3/3"));
+    EXPECT_EQ(window.focused_index(), i);
+  }
+  window.set_size(18);
+  window.set_focused_index(17);
+  ASSERT_TRUE(output::FillFooter(commands::PREDICTION, &window, true));
+  EXPECT_EQ(window.footer().page_guide(), "2/2");
+  ASSERT_TRUE(output::FillFooter(commands::PREDICTION, &window));
+  EXPECT_FALSE(window.footer().has_page_guide());
+  window.clear_footer();
+  ASSERT_TRUE(output::FillFooter(commands::SUGGESTION, &window, true));
+  EXPECT_FALSE(window.footer().has_page_guide());
+  EXPECT_FALSE(window.footer().index_visible());
+  window.set_page_size(0);
+  ASSERT_TRUE(output::FillFooter(commands::CONVERSION, &window, true));
+  EXPECT_FALSE(window.footer().has_page_guide());
+}
+
 TEST(EngineOutputTest, FillFooter) {
   commands::CandidateWindow candidate_window;
   EXPECT_TRUE(output::FillFooter(commands::SUGGESTION, &candidate_window));
@@ -893,6 +921,13 @@ TEST(EngineOutputTest, FillFooter) {
     c->mutable_annotation()->set_deletable(i % 2 == 0);
     c->mutable_annotation()->set_suppressible(true);
   }
+  // Keep the fallback text independent of the production formatter.
+  const std::string shortcut = [] {
+    if constexpr (port::IsMacos()) return "ctrl fn del";
+    if constexpr (port::IsIos()) return "control+fn+delete";
+    if constexpr (port::IsChromeos()) return "ctrl+search+backspace";
+    return "Ctrl+Del";
+  }();
   for (int i = 0; i < 20; ++i) {
     candidate_window.clear_footer();
     candidate_window.set_focused_index(i);
@@ -900,25 +935,8 @@ TEST(EngineOutputTest, FillFooter) {
     ASSERT_TRUE(candidate_window.has_footer());
     ASSERT_TRUE(candidate_window.footer().has_label());
     EXPECT_FALSE(candidate_window.footer().logo_visible());
-    if (i % 2 == 0) {
-#if defined(__APPLE__)
-      constexpr char kInstruction[] = "control+fn+deleteで履歴削除";
-#elif defined(OS_CHROMEOS)
-      constexpr char kInstruction[] = "ctrl+alt+backspaceで履歴削除";
-#else   // !__APPLE__ && !OS_CHROMEOS
-      constexpr char kInstruction[] = "Ctrl+Delで履歴削除";
-#endif  // __APPLE__ || OS_CHROMEOS
-      EXPECT_EQ(candidate_window.footer().label(), kInstruction);
-    } else {
-#if defined(__APPLE__)
-      constexpr char kInstruction[] = "control+fn+deleteで候補非表示";
-#elif defined(OS_CHROMEOS)
-      constexpr char kInstruction[] = "ctrl+alt+backspaceで候補非表示";
-#else   // !__APPLE__ && !OS_CHROMEOS
-      constexpr char kInstruction[] = "Ctrl+Delで候補非表示";
-#endif  // __APPLE__ || OS_CHROMEOS
-      EXPECT_EQ(candidate_window.footer().label(), kInstruction);
-    }
+    EXPECT_EQ(candidate_window.footer().label(),
+              shortcut + (i % 2 == 0 ? "で履歴削除" : "で候補非表示"));
   }
 }
 

@@ -204,11 +204,39 @@ message Config {
   reserved "simple_ascii_layout_mode", "simple_ascii_layout",
       "simple_ascii_layout_preset_id";
 
-  // Read-only UTF-8 TSV file (reading TAB candidate).  The source remains
+  // Opt-in profile-local lexicon-<id>.tsv sources. Lowercase ASCII IDs only.
+  // Empty disables external lexicons only. Never interpret these as paths.
+  repeated string local_lexicon_ids = 1458;
+  // Disabled registrations are retained without granting read access.
+  repeated string disabled_local_lexicon_ids = 1459;
+  // Retired per-feature permissions. On desktop, follow the main settings.
+  // 1450..1452 belong to live Backspace on main. Old local registrations
+  // at 1450/1451 used a different wire type and are read only on file load.
+  reserved 1453 to 1456;
+  reserved "local_lexicon_live", "local_lexicon_prediction",
+      "local_lexicon_suggestion", "local_lexicon_mitsume", "local_lexicon_zenz";
+
+  // Sparse overrides are keyed by ID, never by the position in an active
+  // or disabled list. Missing entries keep the original three-column meaning.
+  message LocalLexiconDefault {
+    optional string id = 1;
+    optional string mode = 2;
+    // No path means the original profile-local Phase 11 registration.
+    // The desktop UI resolves the format and encoding before activation.
+    optional string file_path = 3;
+    optional string text_format = 4;
+    optional string charset = 5;
+    optional string display_name = 6;
+    // Unset preserves strict parsing, including links saved before two-column support.
+    optional string missing_pos = 7;
+  }
+  repeated LocalLexiconDefault local_lexicon_defaults = 1457;
+
+  // Read-only TSV file (reading TAB candidate).  The source remains
   // disabled unless the user explicitly opts in.  Never reuse these field IDs.
   optional bool enable_external_dictionary = 1065 [default = false];
   optional string external_dictionary_path = 1066 [default = ""];
-  // Ordered UTF-8 TSV sources. The legacy path stays as a fallback.
+  // Ordered TSV sources. The legacy path stays as a fallback.
   repeated string external_dictionary_paths = 1067;
 
   // Metadata keyed by path, not by the position in external_dictionary_paths.
@@ -222,6 +250,8 @@ message Config {
     optional string path = 1;
     optional string display_name = 2;
     optional MatchMode match_mode = 3 [default = EXACT];
+    // Unset preserves strict UTF-8 for existing registrations.
+    optional string charset = 4 [default = "utf8"];
   }
   repeated ExternalDictionarySourceOptions external_dictionary_source_options = 1068;
 
@@ -291,6 +321,9 @@ message Config {
   }
   optional SelectionShortcut selection_shortcut = 52
       [default = SHORTCUT_123456789];
+
+  // Commit through the focused segment on a normal conversion shortcut.
+  optional bool commit_on_candidate_shortcut = 1072 [default = false];
 
   // character form (Halfwidth/Fullwidth
   enum CharacterForm {
@@ -414,12 +447,18 @@ message Config {
 
   // Delay in milliseconds before applying live conversion after character input.
   // If this value is 0, live conversion is applied immediately.
-  optional uint32 live_conversion_delay_msec = 70 [default = 228];
+  optional uint32 live_conversion_delay_msec = 70 [default = 200];
 
   // Minimum reading length in Unicode characters before live conversion is
   // allowed.  The default keeps single-character particles such as 「に」,
   // 「を」, and 「が」 from being converted too eagerly while typing.
   optional uint32 live_conversion_min_key_length = 71 [default = 2];
+
+  // Hold the edited live clause as reading after Backspace. Independent
+  // of the ordinary typing delay. Mozkey enables both in ConfigHandler.
+  optional bool use_live_backspace_reading = 1450 [default = false];
+  optional bool resume_live_conversion_after_backspace = 1451 [default = false];
+  optional uint32 live_backspace_delay_msec = 1452 [default = 600];
 
   // When live conversion is disabled, the initial Convert command in
   // composition mode opens the conversion candidate window without advancing
@@ -427,7 +466,31 @@ message Config {
   optional bool show_candidate_window_on_initial_conversion = 72
       [default = false];
 
-  // Use asynchronous zenz live correction after normal live conversion.
+  // Never interpret an old experimental switch as consent for this feature.
+  reserved 1411, 1412, 1413;
+  optional bool use_mitsume_unified_ranking = 1414 [default = false];
+  enum MitsumeModel {
+    MITSUME_NANO = 0;
+    MITSUME_MEDIUM = 1;
+  }
+  optional MitsumeModel mitsume_model = 1415 [default = MITSUME_NANO];
+
+  // Windows and macOS use nagamochi for local AI correction. Keep the
+  // existing zenz_* field and keymap names for configuration compatibility.
+  // Only new Windows/macOS profiles and explicit resets enable session
+  // history by default. Absent in an existing profile means off. Never
+  // inherit this setting from field 1011.
+  // Session history is independent of feedback recording, automatic reuse
+  // and Mozc learning. Only this switch is persisted here. The temporary
+  // history itself is never serialized into Config.
+  optional bool use_nagamochi_history = 1057 [default = false];
+
+  // Separate opt-in for a fixed writing sample. Do not import the legacy
+  // Zenz topic. Disabling the sample preserves the user's text in Config.
+  optional bool use_nagamochi_reference_text = 1058 [default = false];
+  optional string nagamochi_reference_text = 1059 [default = ""];
+
+  // Use asynchronous AI correction after normal live conversion.
   // Mozkey enables this by default in ConfigHandler.
   optional bool use_zenz_live_correction = 1003 [default = false];
 
@@ -477,7 +540,6 @@ message Config {
   // Zenz-to-Mozc history learning). Keep field 1011 for configuration backward
   // compatibility. The three independent fields below inherit this value
   // when absent; do not reuse or renumber this field.
-  // The legacy runtime and settings dialog continue to use 1011 in Phase 1.
   optional bool use_zenz_feedback_learning = 1011 [default = false];
 
   // Independent learning permissions. ConfigHandler applies the legacy setting
@@ -486,9 +548,14 @@ message Config {
   // Automatic recording of accepted and rejected Zenz observations.
   optional bool use_zenz_feedback_recording = 1041 [default = false];
 
-  // Automatic use of saved feedback for ranking, fast reuse and auto-block.
-  // Explicit user hard blocks are outside this switch.
+  // Master permission for automatic use of saved feedback. Preserve the
+  // legacy OFF veto for both actions. Manual blocks are independent.
   optional bool use_zenz_feedback_reuse = 1042 [default = false];
+
+  // Within 1042, allow candidate promotion and direct reuse of past results.
+  // An absent field preserves existing profiles. New desktop profiles
+  // explicitly opt out. Automatic blocking remains controlled by 1018.
+  optional bool use_zenz_feedback_promotion = 1073 [default = true];
 
   // Additional Mozc user-history learning from explicitly accepted Zenz
   // corrections. The Mozc history and input-privacy policies still apply.
@@ -529,7 +596,8 @@ message Config {
   optional uint32 zenz_auto_block_minimum_reject_percentage = 1027
       [default = 50];
 
-  // Zenzai v3/v3.2 condition fields. Empty values are omitted from the prompt.
+  // Legacy Zenzai v3/v3.2 conditions. Retain for Linux and downgrade.
+  // Never send them to nagamochi.
   // These are not chat prompts; they are mapped to zenz special-token fields:
   // U+EE03 profile, U+EE04 topic, U+EE05 style, U+EE06 settings.
   optional string zenz_live_correction_profile = 1012 [default = ""];
@@ -537,7 +605,7 @@ message Config {
   optional string zenz_live_correction_style = 1014 [default = ""];
   optional string zenz_live_correction_settings = 1015 [default = ""];
 
-  // Zenzai v3.2 right-context support. The actual text is taken from
+  // Right-context support. The actual text is taken from
   // commands::Context::following_text when the client supplies it. Mozkey keeps
   // this enabled in its product defaults.
   optional bool use_zenz_live_correction_right_context = 1016
@@ -714,8 +782,8 @@ message Config {
   // Empty string means the platform/default font.
   optional string candidate_ruby_font_name = 134 [default = ""];
 
-  // Show ruby window during live conversion on Windows.
-  optional bool show_live_conversion_ruby_window = 135 [default = false];
+  // Show the reading in a separate window during live conversion.
+  optional bool show_live_conversion_ruby_window = 135 [default = true];
 
 
   enum RendererWindowColorTheme {
@@ -810,16 +878,16 @@ message Config {
   // Ruby window spacing. These are Mozkey-specific logical design values at
   // the 150% (144 DPI) baseline and are additionally scaled by
   // ruby_window_size_percent. Mozkey-specific fields use the 1000+ range.
-  optional uint32 ruby_window_horizontal_padding = 1020 [default = 14];
-  optional uint32 ruby_window_vertical_padding = 1021 [default = 4];
-  optional uint32 ruby_window_composition_gap = 1022 [default = 4];
+  optional uint32 ruby_window_horizontal_padding = 1020 [default = 16];
+  optional uint32 ruby_window_vertical_padding = 1021 [default = 3];
+  optional uint32 ruby_window_composition_gap = 1022 [default = 8];
 
   // Font weights use the Windows LOGFONT scale. The settings UI exposes
   // 100-step values from 100 (Thin) through 900 (Black). 400 matches the
-  // upstream Mozc candidate/suggestion text weight and is also used for ruby.
+  // upstream Mozc candidate/suggestion text weight. Ruby uses SemiBold.
   optional uint32 candidate_window_font_weight = 1023 [default = 400];
   optional uint32 suggest_window_font_weight = 1024 [default = 400];
-  optional uint32 ruby_window_font_weight = 1025 [default = 400];
+  optional uint32 ruby_window_font_weight = 1025 [default = 600];
 
   // Independent font families for candidate/suggestion/live-ruby windows.
   // Missing fields inherit the legacy candidate_ruby_font_name (tag 134).
@@ -858,6 +926,10 @@ message Config {
     optional SelectionStyle selection_style = 2 [default = SELECTION_ACCENT];
     // Absent: use the selected border color of the resolved theme. 0xRRGGBB.
     optional uint32 selection_color = 3;
+    // Used only by candidate_window_presentation for focused navigation.
+    // Unset uses a one-row margin. Explicit zero scrolls at the edge.
+    optional bool fixed_pages = 4 [default = false];
+    optional uint32 scroll_margin = 5 [default = 1];  // Rows, 0..4.
   }
   optional CandidatePresentation candidate_window_presentation = 1070;
   optional CandidatePresentation suggest_window_presentation = 1071;

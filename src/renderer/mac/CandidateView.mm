@@ -151,12 +151,16 @@ bool ShouldRenderFooterText(const std::string &text) {
   return text != "Tabキーで選択";
 }
 
-// Preserve the history-deletion wording, but render that long instruction
-// slightly smaller in the native vertical footer so it does not dominate the
-// candidate window's cross-axis width. Scale relative to the configured
-// footer size so renderer style preferences remain effective.
-bool IsHistoryDeletionFooterText(const std::string &text) {
-  return text == "control+fn+deleteで履歴から削除";
+// The shortcut is configurable. Use the focused candidate's metadata, not
+// an exact match against a particular spelling of the footer.
+bool IsHistoryDeletionFooter(const CandidateWindow &window) {
+  if (!window.has_focused_index()) return false;
+  for (const auto &candidate : window.candidate()) {
+    if (candidate.index() == window.focused_index()) {
+      return candidate.has_annotation() && candidate.annotation().deletable();
+    }
+  }
+  return false;
 }
 
 RendererStyle::TextStyle FooterLabelStyle(const RendererStyle::TextStyle &style,
@@ -203,7 +207,6 @@ struct FooterContent {
   int vertical = 0;
   int separator = 0;
   bool refined = false;
-  bool align_history_right = false;
 
   int TextWidth() const { return label.Width() + sub_label.Width(); }
   mozc::Size Measure() const {
@@ -228,7 +231,7 @@ FooterContent MakeFooterContent(const CandidateWindow &window,
   content.separator = content.refined ? appearance::kFooterSeparatorHeight
                                      : style.footer_border_colors_size();
   const bool history = vertical && footer.has_label() &&
-                       IsHistoryDeletionFooterText(footer.label());
+                       IsHistoryDeletionFooter(window);
   if (footer.has_label()) {
     content.label = MakeFooterText(footer.label(), FooterLabelStyle(
         style.footer_style(), content.refined, history));
@@ -238,14 +241,16 @@ FooterContent MakeFooterContent(const CandidateWindow &window,
         style.footer_sub_label_style(), content.refined, false));
   }
   if (footer.index_visible()) {
-    content.index = MakeFooterText(absl::StrFormat("%d/%d",
-        window.focused_index() + 1, window.size()), style.footer_style());
+    const std::string guide = footer.has_page_guide()
+        ? footer.page_guide()
+        : absl::StrFormat("%d/%d", window.focused_index() + 1, window.size());
+    content.index = MakeFooterText(
+        guide, FooterLabelStyle(style.footer_style(), content.refined, false));
   }
   if (content.TextWidth() > 0 && content.index.Width() > 0) {
     content.gap = content.refined ? appearance::kFooterHorizontalPadding : 0;
     if (history) content.gap = std::max(content.gap, content.index.right * 2);
   }
-  content.align_history_right = history && content.index.text && !content.sub_label.text;
   if (footer.logo_visible() && logo) {
     content.logo = CeilSize([logo size]);
     if (vertical && content.TextWidth() > 0 && available_width > 0 &&
@@ -271,7 +276,8 @@ void DrawFooterText(const FooterText &text, const mozc::Rect &slot) {
   [NSGraphicsContext restoreGraphicsState];
 }
 
-void PaintFooter(const mozc::Rect &body, const FooterContent &footer,
+void PaintFooter(const mozc::Rect &body, int window_height,
+                 const FooterContent &footer,
                  const RendererStyle &style, const NSImage *logo) {
   if (body.IsRectEmpty()) return;
   const int separator = std::min(body.Height(), footer.separator);
@@ -297,8 +303,10 @@ void PaintFooter(const mozc::Rect &body, const FooterContent &footer,
                   endingColor:MacViewUtil::ToNSColor(style.footer_bottom_color())];
     [gradient drawInRect:MacViewUtil::ToNSRect(background) angle:90.0];
   }
-  const auto content = appearance::InsetCandidateFooter(background,
-      footer.horizontal, footer.vertical);
+  // The outer frame is drawn with a one-point stroke.
+  const int bottom_space = window_height - body.Bottom() - 1;
+  const auto content = appearance::CandidateFooterContentRect(
+      background, footer.horizontal, footer.vertical, bottom_space);
   const auto geometry = appearance::MakeCandidateFooterGeometry(
       content, footer.logo, footer.index.Width());
   if (logo && !geometry.logo.IsRectEmpty()) {
@@ -310,7 +318,6 @@ void PaintFooter(const mozc::Rect &body, const FooterContent &footer,
   if (geometry.label.IsRectEmpty()) return;
   const int right = std::max(geometry.label.Left(), geometry.label.Right() - footer.gap);
   int left = geometry.label.Left();
-  if (footer.align_history_right) left = std::max(left, right - footer.label.Width());
   const int label_width = std::min(footer.label.Width(), right - left);
   DrawFooterText(footer.label, mozc::Rect(left, geometry.label.Top(), label_width, geometry.label.Height()));
   left += label_width;
@@ -848,10 +855,6 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
         appearance::kScrollbarMinimumVisibleWidth, appearance::kScrollbarInset)
         : style_.scrollbar_width());
   }
-  if (ReservesAccentGutter(candidate_window_, mode)) {
-    tableLayout_.EnsureCellSize(kColumnAccentGutter,
-                                mozc::Size(appearance::kAccentGutter, 0));
-  }
   bool information_lane_needed = scrollable;
   for (const auto &candidate : candidate_window_.candidate()) {
     information_lane_needed |= candidate.has_information_id();
@@ -866,7 +869,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 
   const NSAttributedString *gap1 =
       MacViewUtil::ToNSAttributedString(" ", style_.gap1_style());
-  tableLayout_.EnsureCellSize(kColumnGap1, MacViewUtil::ToSize([gap1 size]));
+  bool has_shortcut = false;
 
   NSMutableArray *newCache = [[NSMutableArray array] init];
   const NSAttributedString *empty = [[NSAttributedString alloc] initWithString:@""];
@@ -891,6 +894,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     const NSAttributedString *description = MacViewUtil::ToNSAttributedString(
         candidate.annotation().description(), style_.description_style());
     if ([shortcut length] > 0) {
+      has_shortcut = true;
       const NSSize shortcutSize =
           MacViewUtil::applyTheme([shortcut size], style_.shortcut_style());
       tableLayout_.EnsureCellSize(kColumnShortcut, MacViewUtil::ToSize(shortcutSize));
@@ -911,6 +915,13 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
                                   description, empty, nil]];
   }
 
+  const mozc::Size gap1_size = MacViewUtil::ToSize([gap1 size]);
+  const auto spacing = appearance::HorizontalShortcutSpacing(
+      ReservesAccentGutter(candidate_window_, mode), has_shortcut,
+      horizontal_padding, gap1_size.width, 1.0);
+  tableLayout_.EnsureCellSize(kColumnAccentGutter, mozc::Size(spacing.gutter, 0));
+  tableLayout_.EnsureCellSize(kColumnGap1,
+                              mozc::Size(spacing.gap, gap1_size.height));
   tableLayout_.EnsureColumnsWidth(kColumnCandidate, kColumnDescription, columnMinimumWidth_);
 
   candidateStringsCache_ = newCache;
@@ -1244,7 +1255,8 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 - (void)drawVerticalFooter {
   auto footer = MakeFooterContent(candidate_window_, style_, logoImage_, true, 0);
   footer.logo = verticalFooterLogoSize_;
-  PaintFooter(verticalLayout_.GetFooterRect(), footer, style_, logoImage_);
+  PaintFooter(verticalLayout_.GetFooterRect(), verticalLayout_.GetTotalSize().height,
+              footer, style_, logoImage_);
 }
 
 #pragma mark drawing aux methods
@@ -1254,7 +1266,7 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
     DrawRefinedSelection(tableLayout_.GetRowRect(row), false,
         tableLayout_.GetColumnRect(kColumnShortcut).Left(), style_,
         style_.focused_background_color(), style_.focused_border_color(),
-        appearance::kSelectionHorizontalInset);
+        appearance::kSelectionHorizontalInset, /*extend_left=*/true);
   } else if (row == focusedRow_) {
     // Draw focused background
     NSRect focusedRect = MacViewUtil::ToNSRect(tableLayout_.GetRowRect(focusedRow_));
@@ -1328,8 +1340,9 @@ void DrawVerticalAttributedString(const NSAttributedString *text,
 }
 
 - (void)drawFooter {
-  PaintFooter(tableLayout_.GetFooterRect(), MakeFooterContent(
-      candidate_window_, style_, logoImage_, false, 0), style_, logoImage_);
+  const auto footer = MakeFooterContent(candidate_window_, style_, logoImage_, false, 0);
+  PaintFooter(tableLayout_.GetFooterRect(), tableLayout_.GetTotalSize().height,
+              footer, style_, logoImage_);
 }
 
 - (void)drawVScrollBar {

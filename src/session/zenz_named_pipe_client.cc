@@ -24,7 +24,6 @@ namespace session {
 namespace {
 
 using ::mozc::zenz::kZenzWireKindManualRequest;
-using ::mozc::zenz::kZenzWireKindRequest;
 using ::mozc::zenz::kZenzWireKindResponse;
 using ::mozc::zenz::kZenzWireKindTranslateToEnglishRequest;
 using ::mozc::zenz::kZenzWireMagic;
@@ -462,7 +461,7 @@ bool LaunchZenzScorerIfNeeded() {
 HANDLE OpenPipeWithAutoLaunch(const std::wstring& pipe_name,
                               uint32_t request_timeout_msec,
                               Deadline transport_deadline,
-                              HANDLE cancellation_event) {
+                              HANDLE cancellation_event, bool allow_launch) {
   if (::WaitForSingleObject(cancellation_event, 0) == WAIT_OBJECT_0) {
     return INVALID_HANDLE_VALUE;
   }
@@ -481,6 +480,16 @@ HANDLE OpenPipeWithAutoLaunch(const std::wstring& pipe_name,
   ZenzPipeDebugOutput(
       std::wstring(L"CreateFileW failed error=")
           .append(std::to_wstring(error)));
+
+  if (!allow_launch) {
+    // A preparation follows a response immediately. Allow the single pipe
+    // instance to be recreated without taking the launch or cold-start path.
+    if ((error == ERROR_PIPE_BUSY || error == ERROR_FILE_NOT_FOUND) &&
+        SleepWithinDeadline(2, transport_deadline, cancellation_event)) {
+      return TryOpenPipeOnce(pipe_name);
+    }
+    return INVALID_HANDLE_VALUE;
+  }
 
   if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
     const bool launched = LaunchZenzScorerIfNeeded();
@@ -650,9 +659,9 @@ ZenzLiveResponse ZenzNamedPipeClient::Convert(
     return response;
   }
 
-  ScopedWinHandle pipe(OpenPipeWithAutoLaunch(pipe_name, request.timeout_msec,
-                                              transport_deadline,
-                                              cancellation_event.get()));
+  ScopedWinHandle pipe(OpenPipeWithAutoLaunch(
+      pipe_name, request.timeout_msec, transport_deadline,
+      cancellation_event.get(), /*allow_launch=*/!request.prepare_history));
 
   if (pipe.get() == INVALID_HANDLE_VALUE) {
     response.ok = false;
@@ -679,8 +688,10 @@ ZenzLiveResponse ZenzNamedPipeClient::Convert(
   request_header.kind =
       request.translate_to_english
           ? kZenzWireKindTranslateToEnglishRequest
-          : (request.forced ? kZenzWireKindManualRequest
-                            : kZenzWireKindRequest);
+          : (request.forced
+                 ? kZenzWireKindManualRequest
+                 : zenz::RequestKind(request.history_scope,
+                                     request.prepare_history));
   request_header.generation = request.generation;
   request_header.timeout_msec = request.timeout_msec;
   request_header.max_output_chars = request.max_output_chars;
@@ -689,6 +700,11 @@ ZenzLiveResponse ZenzNamedPipeClient::Convert(
   PipeIoResult io =
       WriteAllUntil(pipe.get(), &request_header, sizeof(request_header),
                     transport_deadline, cancellation_event.get());
+  if (io == PipeIoResult::kOk && zenz::HasHistoryScope(request_header.kind)) {
+    io = WriteAllUntil(pipe.get(), &request.history_scope,
+                       sizeof(request.history_scope), transport_deadline,
+                       cancellation_event.get());
+  }
   if (io == PipeIoResult::kOk && !request.prompt.empty()) {
     io = WriteAllUntil(pipe.get(), request.prompt.data(),
                        static_cast<uint32_t>(request.prompt.size()),

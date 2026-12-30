@@ -36,7 +36,6 @@ namespace session {
 namespace {
 
 using ::mozc::zenz::kZenzWireKindManualRequest;
-using ::mozc::zenz::kZenzWireKindRequest;
 using ::mozc::zenz::kZenzWireKindResponse;
 using ::mozc::zenz::kZenzWireKindTranslateToEnglishRequest;
 using ::mozc::zenz::kZenzWireMagic;
@@ -438,7 +437,7 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   SocketConnectResult connection = OpenConnectedSocket(
       socket_path_, request_deadline, cancellation_read.get());
 
-  if (connection.fd < 0 && !connection.timed_out &&
+  if (!request.prepare_history && connection.fd < 0 && !connection.timed_out &&
       (scorer_launcher_ || cancellable_scorer_launcher_) &&
       IsColdStartConnectError(connection.error)) {
     // Process startup and model readiness are not part of the configured
@@ -517,8 +516,10 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
   request_header.kind =
       request.translate_to_english
           ? kZenzWireKindTranslateToEnglishRequest
-          : (request.forced ? kZenzWireKindManualRequest
-                            : kZenzWireKindRequest);
+          : (request.forced
+                 ? kZenzWireKindManualRequest
+                 : zenz::RequestKind(request.history_scope,
+                                     request.prepare_history));
   request_header.generation = request.generation;
   request_header.timeout_msec = request.timeout_msec;
   request_header.max_output_chars = request.max_output_chars;
@@ -526,6 +527,11 @@ ZenzLiveResponse ZenzUnixSocketClient::Convert(
 
   bool ok = WriteAll(socket_fd.get(), &request_header, sizeof(request_header),
                      request_deadline, &timed_out, cancellation_read.get());
+  if (ok && zenz::HasHistoryScope(request_header.kind)) {
+    ok = WriteAll(socket_fd.get(), &request.history_scope,
+                  sizeof(request.history_scope), request_deadline, &timed_out,
+                  cancellation_read.get());
+  }
   if (ok && !request.prompt.empty()) {
     ok = WriteAll(socket_fd.get(), request.prompt.data(),
                   static_cast<uint32_t>(request.prompt.size()),

@@ -43,6 +43,7 @@
 #include "absl/base/no_destructor.h"
 #include "absl/base/thread_annotations.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
@@ -51,6 +52,7 @@
 #include "absl/time/time.h"
 #include "base/clock.h"
 #include "base/config_file_stream.h"
+#include "base/file_util.h"
 #include "base/hash.h"
 #include "base/port.h"
 #include "base/strings/assign.h"
@@ -59,6 +61,8 @@
 #include "base/version.h"
 #include "config/roman_table_presets.h"
 #include "base/vlog.h"
+#include "config/local_lexicon_config.h"
+#include "google/protobuf/unknown_field_set.h"
 #include "protocol/config.pb.h"
 
 #ifdef _WIN32
@@ -69,6 +73,54 @@
 namespace mozc {
 namespace config {
 namespace {
+
+// Development profiles through Phase 16 encoded the two ID lists at the
+// numbers now used for Backspace booleans. Only strings have the old meaning.
+// Run at the profile boundary, never on an IPC request or an input event.
+void RestoreLegacyLexiconIds(Config* config) {
+  // 0 and 1 were also persisted as a retired boolean. Neither is a valid
+  // delay (100..10000 ms). Leave every valid main preference untouched.
+  if (config->has_live_backspace_delay_msec() &&
+      config->live_backspace_delay_msec() <= 1) {
+    config->clear_live_backspace_delay_msec();
+  }
+  const auto& fields = config->unknown_fields();
+  const auto legacy = [](const google::protobuf::UnknownField& field) {
+    return (field.number() == 1450 || field.number() == 1451) &&
+           field.type() == google::protobuf::UnknownField::TYPE_LENGTH_DELIMITED;
+  };
+  const bool current = config->local_lexicon_ids_size() != 0 ||
+                       config->disabled_local_lexicon_ids_size() != 0;
+  Config recovered;
+  int count = 0;
+  for (int i = 0; i < fields.field_count(); ++i) {
+    const auto& field = fields.field(i);
+    if (!legacy(field)) continue;
+    ++count;
+    if (current) continue;
+    if (count > kMaxLocalLexicons || !ValidLocalLexiconId(field.length_delimited()))
+      return;  // Keep the entire malformed record opaque, never a partial list.
+    if (field.number() == 1450) {
+      recovered.add_local_lexicon_ids(std::string(field.length_delimited()));
+    } else {
+      recovered.add_disabled_local_lexicon_ids(std::string(field.length_delimited()));
+    }
+  }
+  if (!count) return;
+  if (!current) {
+    recovered.mutable_local_lexicon_defaults()->CopyFrom(
+        config->local_lexicon_defaults());
+    if (!ValidLocalLexicons(recovered)) return;
+    CopyLocalLexicons(recovered, config);
+  }
+  // A subsequent save must not resurrect removed registrations. Preserve
+  // every other unknown tag and avoid writing anything just to migrate IDs.
+  auto* unknown = config->mutable_unknown_fields();
+  for (int i = unknown->field_count() - 1; i >= 0; --i) {
+    if (legacy(unknown->field(i))) unknown->DeleteSubrange(i, 1);
+  }
+}
+
 
 constexpr absl::string_view kFileNamePrefix = "user://config";
 
@@ -297,11 +349,6 @@ bool MaybeMigrateMozkeyCustomKeymap(Config* config) {
   return changed;
 }
 
-// Applies Mozkey-specific product defaults only to fields that have not been
-// explicitly stored.  Keep this shared by normalization and the user-facing
-// product-default accessor so that a fresh profile, an older profile missing
-// newer fields, and "Reset to defaults" all resolve to the same values without
-// overwriting explicit user choices.
 // Reconcile only untouched system-managed rows. Custom rows always win.
 // This is deterministic and idempotent; the catalog is embedded and offline.
 void SyncEnglishPresetCatalog(Config* config) {
@@ -345,12 +392,25 @@ void SyncEnglishPresetCatalog(Config* config) {
   }
 }
 
+// Only startup without a valid profile and an explicit reset opt out of
+// promotion. An old config without field 1073 keeps the original reuse policy,
+// even if it predates all feedback settings.
+void SetFreshFeedbackDefaults(Config* config) {
+  if constexpr (port::IsWindows() || port::IsMacos()) {
+    config->set_use_zenz_feedback_promotion(false);
+  }
+}
+
+// Shared by normalization and the user-facing product-default accessor.
 void ApplyMozkeyProductDefaults(Config* config) {
   if (!config->has_use_live_conversion()) {
     config->set_use_live_conversion(true);
   }
-  if (!config->has_show_live_conversion_ruby_window()) {
-    config->set_show_live_conversion_ruby_window(true);
+  if (!config->has_use_live_backspace_reading()) {
+    config->set_use_live_backspace_reading(true);
+  }
+  if (!config->has_resume_live_conversion_after_backspace()) {
+    config->set_resume_live_conversion_after_backspace(true);
   }
   if (!config->has_show_candidate_window_on_initial_conversion()) {
     config->set_show_candidate_window_on_initial_conversion(true);
@@ -361,6 +421,17 @@ void ApplyMozkeyProductDefaults(Config* config) {
   if (!config->has_direct_commit_key()) {
     config->set_direct_commit_key(kMozkeyDefaultDirectCommitKey);
   }
+#ifdef MOZKEY_MITSUME_DEFAULT_ON
+  if (!config->has_use_mitsume_unified_ranking()) {
+    config->set_use_mitsume_unified_ranking(true);
+  }
+#ifdef MOZKEY_MITSUME_DEFAULT_MEDIUM
+  // Only the product supplies a default. An explicit Nano is enum value 0.
+  if (!config->has_mitsume_model()) {
+    config->set_mitsume_model(Config::MITSUME_MEDIUM);
+  }
+#endif  // MOZKEY_MITSUME_DEFAULT_MEDIUM
+#endif  // MOZKEY_MITSUME_DEFAULT_ON
   if (!config->has_use_zenz_live_correction()) {
     config->set_use_zenz_live_correction(true);
   }
@@ -467,7 +538,7 @@ Config CreateDefaultConfig() {
   // "ア"
   AddCharacterFormRule("ア", kFullWidth, kFullWidth, &config);
   AddCharacterFormRule("A", kFullWidth, kLastForm, &config);
-  AddCharacterFormRule("0", kFullWidth, kLastForm, &config);
+  AddCharacterFormRule("0", kLastForm, kLastForm, &config);
   AddCharacterFormRule("(){}[]", kFullWidth, kLastForm, &config);
   AddCharacterFormRule(".,", kFullWidth, kLastForm, &config);
   // "。、",
@@ -702,7 +773,15 @@ void ConfigHandlerImpl::ReloadLocked() {
   bool loaded_from_file = false;
 
   if (is == nullptr) {
-    LOG(ERROR) << filename << " is not found";
+    // Do not treat a read error as a new profile. Recovery must not enable
+    // history for an existing, inaccessible or corrupt configuration.
+    if constexpr (port::IsWindows() || port::IsMacos()) {
+      const std::string path = ConfigFileStream::GetFileName(filename);
+      if (!path.empty() && absl::IsNotFound(FileUtil::FileExists(path))) {
+        input_config->set_use_nagamochi_history(true);
+      }
+    }
+    LOG(ERROR) << filename << " could not be opened";
   } else if (!input_config->ParseFromIstream(is.get())) {
     LOG(ERROR) << filename << " is broken";
     input_config->Clear();  // revert to default setting
@@ -713,6 +792,7 @@ void ConfigHandlerImpl::ReloadLocked() {
   // Close the input stream before AtomicUpdate() replaces the same file.
   // Windows can reject the atomic rename while the old config file is open.
   is.reset();
+  if (loaded_from_file) RestoreLegacyLexiconIds(input_config.get());
 
   // Persist only the CUSTOM-keymap migration before normalization so
   // unrelated product defaults remain represented by field absence.
@@ -728,7 +808,9 @@ void ConfigHandlerImpl::ReloadLocked() {
     }
   }
 
-  // We set the default config when the file is missing or broken.
+  if (!loaded_from_file) {
+    SetFreshFeedbackDefaults(input_config.get());
+  }
   NormalizeConfig(input_config.get());
 
   // Keep SetConfig()'s deduplication fingerprints synchronized with the config
@@ -799,6 +881,10 @@ void ConfigHandler::GetDefaultConfig(Config* config) {
 
 Config ConfigHandler::GetProductDefaultConfig() {
   Config config = DefaultConfig();
+  SetFreshFeedbackDefaults(&config);
+  if constexpr (port::IsWindows() || port::IsMacos()) {
+    config.set_use_nagamochi_history(true);
+  }
   ApplyMozkeyProductDefaults(&config);
   return config;
 }

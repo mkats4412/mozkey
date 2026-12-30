@@ -31,6 +31,8 @@
 """Runs wix.exe to build the installer."""
 
 import argparse
+import hashlib
+import json
 import os
 import pathlib
 import subprocess
@@ -70,6 +72,20 @@ def exec_command(args: list[str], cwd: str) -> None:
     raise ChildProcessError('\n'.join(msgs))
 
 
+def verify_nagamochi_model(path: pathlib.Path, lock_path: pathlib.Path) -> None:
+  """Reject stale or substituted GGUF inputs before invoking WiX."""
+  pin = json.loads(lock_path.read_text(encoding='utf-8-sig'))['model']
+  if (pin['repository'] != 'Miwa-Keita/nagamochi-v1-stage2-gguf' or
+      pin['file'] != path.name or path.stat().st_size != pin['size_bytes']):
+    raise ValueError('Invalid nagamochi model identity')
+  digest = hashlib.sha256()
+  with path.open('rb') as stream:
+    for block in iter(lambda: stream.read(1024 * 1024), b''):
+      digest.update(block)
+  if digest.hexdigest() != pin['sha256'].lower():
+    raise ValueError('Invalid nagamochi model SHA-256')
+
+
 def find_redist_crt_dir(redist_root: pathlib.Path, arch: str) -> pathlib.Path:
     arch_dir = redist_root.joinpath(arch).resolve()
     required = (
@@ -101,6 +117,24 @@ def find_redist_crt_dir(redist_root: pathlib.Path, arch: str) -> pathlib.Path:
     raise FileNotFoundError(
         f'Could not find CRT redistributable directory containing {required} under: {arch_dir}'
     )
+
+
+def mitsume_worker(filename: str, arch: str) -> pathlib.Path:
+  """Check the staged direct worker before WiX assigns its installed name."""
+  path = pathlib.Path(filename).resolve()
+  if path.name != 'mozkey_mitsume_worker_direct_16.exe':
+    raise ValueError(f'Expected a direct-16 Mitsume worker: {path}')
+  with path.open('rb') as worker:
+    header = worker.read(64)
+    offset = int.from_bytes(header[60:], 'little')
+    if len(header) != 64 or header[:2] != b'MZ' or offset < 64:
+      raise ValueError(f'Invalid Mitsume worker header: {path}')
+    worker.seek(offset)
+    machine = {'x64': 0x8664, 'arm64': 0xAA64}[arch]
+    if worker.read(6) != b'PE\0\0' + machine.to_bytes(2, 'little'):
+      raise ValueError(f'Expected a {arch} Mitsume worker: {path}')
+  return path
+
 
 def run_wix4(args) -> None:
   """Run 'dotnet tool run wix build ...'.
@@ -151,6 +185,7 @@ def run_wix4(args) -> None:
   zenz_scorer = pathlib.Path(args.zenz_scorer).resolve()
   zenz_llama_server = pathlib.Path(args.zenz_llama_server).resolve()
   zenz_model = pathlib.Path(args.zenz_model).resolve()
+  verify_nagamochi_model(zenz_model, pathlib.Path(args.zenz_runtime_lock))
 
   wix_path = pathlib.Path(args.wix_path).resolve()
 
@@ -207,6 +242,31 @@ def run_wix4(args) -> None:
       '-out', args.output,
       '-src', args.wxs_path,
   ]
+  if args.mitsume_medium:
+    if not args.mitsume_worker:
+      raise ValueError('Medium requires the shared Mitsume worker and Nano')
+    commands += ['-define', 'MitsumeMedium=1']
+  universal = args.enable_win_universal_installer
+  if bool(args.mitsume_arm64_worker) != bool(universal and args.mitsume_worker):
+    raise ValueError('Only a universal Mitsume installer requires a second worker')
+  if args.mitsume_worker:
+    if branding != 'Mozc' or arch not in ('x64', 'arm64'):
+      raise ValueError('Mitsume requires a Mozc x64 or ARM64 installer')
+    if universal and arch != 'x64':
+      raise ValueError('The universal installer uses an x64 server')
+    needs_arm = universal or arch == 'arm64'
+    if (bool(args.mozc_tip64arm) != needs_arm or
+        bool(args.mozc_tip64x) != needs_arm):
+      raise ValueError('Expected the ARM64 TIP pair for ARM64 and universal MSIs')
+    worker = mitsume_worker(args.mitsume_worker, arch)
+    commands += ['-define', f'MitsumeDir={worker.parent}']
+    if universal:
+      arm_worker = mitsume_worker(args.mitsume_arm64_worker, 'arm64')
+      arm_crt = redist_root / 'arm64' / crt_subdir
+      commands += [
+          '-define', f'MitsumeArm64WorkerPath={arm_worker}',
+          '-define', f'MitsumeArm64CrtDir={arm_crt}',
+      ]
   if args.mozc_tip64arm and args.mozc_tip64x:
     mozc_tip64arm = pathlib.Path(args.mozc_tip64arm).resolve()
     mozc_tip64x = pathlib.Path(args.mozc_tip64x).resolve()
@@ -233,9 +293,13 @@ def main():
   parser.add_argument('--mozc_tip64arm', type=str)
   parser.add_argument('--mozc_tip64x', type=str)
   parser.add_argument('--custom_action', type=str)
+  parser.add_argument('--mitsume_worker', type=str)
+  parser.add_argument('--mitsume_arm64_worker', type=str)
+  parser.add_argument('--mitsume_medium', action='store_true')
   parser.add_argument('--zenz_scorer', type=str)
   parser.add_argument('--zenz_llama_server', type=str)
   parser.add_argument('--zenz_model', type=str)
+  parser.add_argument('--zenz_runtime_lock', type=str, required=True)
   parser.add_argument('--icon_path', type=str)
   parser.add_argument('--credit_file', type=str)
   parser.add_argument('--qt_core_dll', type=str)

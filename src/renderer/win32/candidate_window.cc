@@ -105,7 +105,6 @@ using candidate_appearance::kScrollbarMinimumVisibleWidth;
 using candidate_appearance::kFrameContrast;
 using candidate_appearance::kFooterSeparatorContrast;
 using candidate_appearance::kScrollbarThumbContrast;
-using candidate_appearance::kAccentGutter;
 using candidate_appearance::kSelectionRadius;
 using candidate_appearance::kSelectionHorizontalInset;
 using candidate_appearance::kSelectionVerticalInset;
@@ -345,10 +344,7 @@ int GetCandidateArrayIndexByCandidateIndex(
   return candidate_window.candidate_size();
 }
 
-// Returns a text which includes the selected index number and
-// the number of the candidates. For example, "13/123" means
-// the selected index is "13" (in 1-origin) and the number of
-// candidates is "123"
+// Show the page guide when supplied, otherwise the one-based candidate index.
 // Returns an empty string if index string should not be displayed.
 std::string GetIndexGuideString(
     const commands::CandidateWindow& candidate_window) {
@@ -357,6 +353,9 @@ std::string GetIndexGuideString(
     return "";
   }
 
+  if (candidate_window.footer().has_page_guide()) {
+    return candidate_window.footer().page_guide() + " ";
+  }
   const int focused_index = candidate_window.focused_index();
   const int total_items = candidate_window.size();
 
@@ -1521,19 +1520,7 @@ void CandidateWindow::UpdateLayout(
         row_rect_padding, GetDPIScalingFactor(dpi_), selection_mode);
   }
   table_layout_->SetRowRectPadding(row_rect_padding, vertical_padding);
-  if (ReservesAccentGutter(*candidate_window_, selection_mode)) {
-    // Reserve a constant gutter for every row, not just the selected one.
-    // Height zero cannot increase the existing row height beyond padding.
-    table_layout_->EnsureCellSize(
-        COLUMN_ACCENT_GUTTER, Size(ScaleSelectionMetric(kAccentGutter, dpi_), 0));
-  }
-
-  // put a padding in COLUMN_GAP1.
-  // the width is determined to be equal to the width of " ".
-  const Size gap1_size =
-      text_renderer_->MeasureString(TextRenderer::FONTSET_CANDIDATE, L" ");
-  table_layout_->EnsureCellSize(COLUMN_GAP1, gap1_size);
-
+  bool has_shortcut = false;
   bool description_found = false;
   // Keep the lane stable across a scrolling viewport even when the current
   // slice has no information marker. A short passive list without markers
@@ -1553,6 +1540,7 @@ void CandidateWindow::UpdateLayout(
     information_lane_needed |= candidate.has_information_id();
 
     if (!shortcut.empty()) {
+      has_shortcut = true;
       std::wstring text;
       text.push_back(L' ');  // put a space for padding
       text.append(shortcut);
@@ -1582,6 +1570,15 @@ void CandidateWindow::UpdateLayout(
       description_found = true;
     }
   }
+
+  const Size gap1_size =
+      text_renderer_->MeasureString(TextRenderer::FONTSET_CANDIDATE, L" ");
+  const auto spacing = candidate_appearance::HorizontalShortcutSpacing(
+      ReservesAccentGutter(*candidate_window_, selection_mode), has_shortcut,
+      row_rect_padding, gap1_size.width, GetDPIScalingFactor(dpi_));
+  table_layout_->EnsureCellSize(COLUMN_ACCENT_GUTTER, Size(spacing.gutter, 0));
+  table_layout_->EnsureCellSize(COLUMN_GAP1,
+                                Size(spacing.gap, gap1_size.height));
 
   // Put a padding in COLUMN_GAP2.
   // We use wide padding if there is any description column.
@@ -1881,8 +1878,10 @@ void CandidateWindow::DrawFooter(HDC dc) {
     FillSolidRect(dc, &footer_content_crect, GetFooterTopColor(style));
   }
 
-  const Rect content = InsetCandidateFooter(
-      footer_content_rect, horizontal_padding, vertical_padding);
+  const int bottom_space = GetLayoutSize().height - footer_rect.Bottom() -
+                           CandidateFrameStroke(*candidate_window_, dpi_);
+  const Rect content = candidate_appearance::CandidateFooterContentRect(
+      footer_content_rect, horizontal_padding, vertical_padding, bottom_space);
   if (content.IsRectEmpty()) {
     return;
   }
@@ -1974,7 +1973,7 @@ void CandidateWindow::DrawSelectedRect(HDC dc) {
         leading_content_start =
             table_layout_->GetColumnRect(COLUMN_ACCENT_GUTTER).Right();
       }
-      const auto geometry = MakeCandidateSelectionGeometry(
+      auto geometry = MakeCandidateSelectionGeometry(
           body, vertical, leading_content_start,
           ScaleSelectionMetric(vertical ? 0 : kSelectionHorizontalInset, dpi_),
           ScaleSelectionMetric(kSelectionVerticalInset, dpi_),
@@ -1983,6 +1982,10 @@ void CandidateWindow::DrawSelectedRect(HDC dc) {
               ? ScaleSelectionMetric(kSelectionAccentThickness, dpi_) : 0,
           ScaleSelectionMetric(kSelectionTextGap, dpi_),
           ScaleSelectionMetric(kSelectionRadius, dpi_));
+      if (!vertical) {
+        candidate_appearance::ExtendHorizontalSelection(
+            geometry, GetDPIScalingFactor(dpi_));
+      }
       // Stock GDI objects only. Keep the configured selection background;
       // resolve an accent with sufficient contrast against it.
       const auto previous_pen = wil::SelectObject(

@@ -41,6 +41,9 @@ struct ZenzLiveRequest {
   bool translate_to_english = false;
 
   absl::Time issued_at;
+  // Set only for eligible requests containing selected, EOS-delimited history.
+  uint64_t history_scope = 0;
+  bool prepare_history = false;
 };
 
 struct ZenzLiveResponse {
@@ -144,6 +147,8 @@ class ZenzLiveCorrector {
   // is additionally guarded by the submission epoch. Cancellation of the
   // llama-server's own compute is not guaranteed.
   void CancelPending();
+  // Leave unrelated live requests and published responses alone.
+  void CancelPreparation();
 
   // Returns the latest result only if its generation matches.
   std::optional<ZenzLiveResponse> TakeResult(uint32_t generation);
@@ -158,6 +163,7 @@ class ZenzLiveCorrector {
 
   bool started_ = false;
   bool stop_ = false;
+  bool preparing_ = false;
 
   std::optional<ZenzLiveRequest> latest_request_;
   std::optional<ZenzLiveResponse> latest_result_;

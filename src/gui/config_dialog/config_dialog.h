@@ -71,6 +71,7 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   // failure. See b/5935351 about how we found this issue.
  protected slots:
   virtual void clicked(QAbstractButton *button);
+  virtual void ClearNagamochiHistory();
   virtual void ClearUserHistory();
   virtual void ClearUserPrediction();
   virtual void ClearUnusedUserPrediction();
@@ -86,8 +87,6 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   virtual void SelectZenzLiveCorrectionSetting(int state);
   virtual void SelectZenzDeferredPresentationSetting(int state);
   virtual void SelectZenzRightContextSetting(int state);
-  virtual void SelectZenzFeedbackReuseSetting(int state);
-  virtual void SelectZenzFeedbackAutoBlockSetting(int state);
   virtual void SelectAutoConversionSetting(int state);
   virtual void SelectDirectCommitSetting(int state);
   virtual void SelectSuggestionSetting(int state);
@@ -108,6 +107,7 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   bool eventFilter(QObject *obj, QEvent *event) override;
 
  private:
+  void UpdateLiveBackspaceControls();
   bool GetConfig(config::Config *config);
   commands::Output::ConfigUpdateResult SetConfig(
       const config::Config& config, config::Config* committed);
@@ -139,8 +139,8 @@ class ConfigDialog : public QDialog, private Ui::ConfigDialog {
   std::unique_ptr<client::ClientInterface> client_;
   std::string custom_keymap_table_;
   std::string custom_roman_table_;
-  std::vector<config::Config::EnglishInputException> english_input_exceptions_;
   std::string roman_table_preset_id_;
+  void UpdateZenzFeedbackControls();
   void RefreshLogicalLayoutUi();
   void SelectLogicalLayoutPreset(int index);
   void EditLogicalLayout();

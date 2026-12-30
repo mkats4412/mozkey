@@ -35,7 +35,9 @@ tweak_installfer_files.py --input installer.zip --output tweaked_installer.zip
 
 import argparse
 import os
+from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 
 from build_tools import util
@@ -230,6 +232,46 @@ def Codesign(top_dir: str, identity: str) -> None:
       path = os.path.join(cur_dir, file_name)
       codesign = ['/usr/bin/codesign', *args, path]
       util.RunOrDie(codesign)
+
+  # A thin worker limits the package to its own CPU. A Universal worker
+  # can retain the original policy only when the application supports both.
+  worker = (Path(top_dir) / 'root/Library/Input Methods/Mozc.app/Contents'
+            / 'Resources/MitsumeRuntime/mozkey_mitsume_worker')
+  if worker.parent.is_symlink():
+    raise ValueError('Invalid Mitsume runtime directory')
+  if worker.parent.exists():
+    if worker.is_symlink() or not worker.is_file():
+      raise ValueError('Invalid Mitsume worker')
+    archs = sorted(subprocess.check_output(
+        ['/usr/bin/lipo', '-archs', str(worker)], text=True
+    ).split())
+    if archs == ['arm64', 'x86_64']:
+      for license_name in ('kleidiai-Apache-2.0.txt', 'kleidiai-BSD-3-Clause.txt'):
+        notice = worker.parent / 'licenses' / license_name
+        if notice.is_symlink() or not notice.is_file() or not notice.stat().st_size:
+          raise ValueError('Missing KleidiAI license for Universal Mitsume worker')
+      resources = worker.parent.parent
+      binaries = [
+          resources.parent / 'MacOS/Mozc',
+          resources / 'MozcConverter.app/Contents/MacOS/MozcConverter',
+      ]
+      if (resources / 'ConfigDialog.app').exists():
+        binaries.append(resources / 'ConfigDialog.app/Contents/MacOS/ConfigDialog')
+      for binary in binaries:
+        util.RunOrDie(['/usr/bin/lipo', str(binary), '-verify_arch', *archs])
+    elif archs not in (['arm64'], ['x86_64']):
+      raise ValueError('Unexpected Mitsume worker architectures')
+    distribution = Path(top_dir) / 'distribution.xml'
+    xml = distribution.read_text(encoding='utf-8')
+    policy = 'hostArchitectures="arm64,x86_64"'
+    if xml.count(policy) != 1:
+      raise ValueError('Unexpected package architecture policy')
+    if len(archs) == 1:
+      distribution.write_text(
+          xml.replace(policy, f'hostArchitectures="{archs[0]}"'), encoding='utf-8'
+      )
+    worker.chmod(0o755)
+    util.RunOrDie(['/usr/bin/codesign', *args, str(worker)])
 
   # Codesign the raw Zenz Mach-O helpers before signing their parent app.
   zenz_helper_names = frozenset(['llama-server', 'mozc_zenz_scorer', 'mozc_zenz_guard'])

@@ -48,6 +48,218 @@ TEST(TipSurroundingTextInfoTest, DefaultsToNoLegacyImm32Fallback) {
   EXPECT_FALSE(info.used_legacy_imm32_fallback);
 }
 
+TEST(TipSurroundingTextInfoTest, Phase17IndependentLocalScope) {
+  TipSurroundingTextInfo info;
+  EXPECT_FALSE(info.local_lexicon_normal_input);
+  for (const auto scope : {IS_TEXT, IS_DEFAULT, IS_CHAT}) {
+    info.SetInputScopes({scope});
+    EXPECT_TRUE(info.local_lexicon_normal_input);
+    info.SetInputScopes({});
+    EXPECT_FALSE(info.local_lexicon_normal_input);
+    EXPECT_FALSE(info.typing_sound_scope_blocked);
+  }
+  info.SetInputScopes({IS_TEXT, IS_CHAT});
+  EXPECT_TRUE(info.allows_empty_context);
+  EXPECT_FALSE(info.local_lexicon_normal_input);
+  for (const auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PIN,
+                           IS_NUMERIC_PASSWORD, IS_PHRASELIST}) {
+    info.SetInputScopes({IS_TEXT});
+    info.SetInputScopes({scope});
+    EXPECT_FALSE(info.local_lexicon_normal_input);
+    EXPECT_TRUE(info.typing_sound_scope_blocked);
+    EXPECT_FALSE(info.allows_empty_context);
+  }
+}
+
+TEST(TipSurroundingTextInfoTest, MitsumeCheckRequiresExactValueFailure) {
+  TipSurroundingTextInfo info;
+  info.has_selected_text = info.has_preceding_text = info.has_following_text =
+      true;
+  EXPECT_FALSE(info.CanCheckMitsumePreedit({}));
+  info.scope_value_read_failed = true;
+  EXPECT_TRUE(info.CanCheckMitsumePreedit({}));
+  EXPECT_FALSE(info.AllowsMitsume());
+  EXPECT_FALSE(info.local_lexicon_normal_input);
+  EXPECT_FALSE(info.allows_empty_context);
+  info.preceding_text = L"あ";
+  EXPECT_FALSE(info.CanCheckMitsumePreedit({}));
+  info.in_composition = true;
+  EXPECT_TRUE(info.CanCheckMitsumePreedit({IS_DEFAULT}));
+  EXPECT_FALSE(info.AllowsMitsume());
+  info.preceding_text.clear();
+  EXPECT_FALSE(info.CanCheckMitsumePreedit({}));
+}
+
+TEST(TipSurroundingTextInfoTest, MitsumePreeditVetoesUnsafeReads) {
+  TipSurroundingTextInfo base;
+  base.has_selected_text = base.has_preceding_text = base.has_following_text =
+      true;
+  base.scope_value_read_failed = true;
+  for (const auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PASSWORD,
+                           IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN,
+                           IS_ALPHANUMERIC_PIN_SET, IS_PHRASELIST}) {
+    EXPECT_FALSE(base.CanCheckMitsumePreedit({IS_DEFAULT, scope}));
+    auto info = base;
+    info.SetInputScopes({scope});
+    EXPECT_FALSE(info.CanCheckMitsumePreedit({}));
+  }
+  for (int scenario = 0; scenario < 10; ++scenario) {
+    auto info = base;
+    switch (scenario) {
+      case 0: info.has_selected_text = false; break;
+      case 1: info.has_preceding_text = false; break;
+      case 2: info.has_following_text = false; break;
+      case 3: info.selected_text = L"選択"; break;
+      case 4: info.following_text = L"後"; break;
+      case 5: info.used_legacy_imm32_fallback = true; break;
+      case 6: info.is_password_input_scope = true; break;
+      case 7: info.is_private_input_scope = true; break;
+      case 8: info.SetInputScopes({IS_DEFAULT}); break;
+      case 9: info.SetInputScopes({}); break;
+    }
+    EXPECT_FALSE(info.CanCheckMitsumePreedit({}));
+  }
+}
+
+TEST(TipSurroundingTextInfoTest, MitsumeAtBlankStartUsesGenericRead) {
+  TipSurroundingTextInfo info;
+  info.has_preceding_text = info.has_following_text = true;
+  info.has_selected_text = true;
+  EXPECT_FALSE(info.AllowsMitsume());  // Scope query failed.
+  info.SetInputScopes({});
+  EXPECT_TRUE(info.AllowsMitsume());
+  EXPECT_FALSE(info.local_lexicon_normal_input);
+  EXPECT_FALSE(TipSurroundingTextUtil::VerifiedEmptySurroundings(info, info));
+
+  info.has_selected_text = false;
+  EXPECT_FALSE(info.AllowsMitsume());
+  info.has_selected_text = true;
+  info.selected_text = L"x";
+  EXPECT_FALSE(info.AllowsMitsume());
+  info.selected_text.clear();
+  info.has_following_text = false;
+  EXPECT_FALSE(info.AllowsMitsume());
+  info.has_following_text = true;
+  info.following_text = L"x";
+  EXPECT_TRUE(info.AllowsMitsume());
+  info.has_preceding_text = false;
+  EXPECT_FALSE(info.AllowsMitsume());
+  info.has_preceding_text = true;
+  info.preceding_text = L"prefix";
+  EXPECT_TRUE(info.AllowsMitsume());
+  info.used_legacy_imm32_fallback = true;
+  EXPECT_FALSE(info.AllowsMitsume());
+}
+
+TEST(TipSurroundingTextInfoTest, MitsumeRejectsRestrictedScopesOnEveryKey) {
+  TipSurroundingTextInfo info;
+  info.has_preceding_text = info.has_following_text = true;
+  info.has_selected_text = true;
+  for (bool composing : {false, true}) {
+    info.in_composition = composing;
+    info.SetInputScopes({IS_TEXT});
+    EXPECT_TRUE(info.AllowsMitsume());
+    for (const auto scope :
+         {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PIN, IS_NUMERIC_PASSWORD,
+          IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET, IS_PHRASELIST}) {
+      info.SetInputScopes({IS_TEXT, scope});
+      EXPECT_FALSE(info.AllowsMitsume());
+      EXPECT_EQ(info.scope_status,
+                TipSurroundingTextInfo::ScopeStatus::kRestricted);
+    }
+  }
+}
+
+TEST(TipSurroundingTextUtilTest, EmptySurroundingsRequireTrustedTsfReads) {
+  TipSurroundingTextInfo generic;
+  generic.has_preceding_text = generic.has_following_text = true;
+  generic.SetInputScopes({IS_DEFAULT});
+  TipSurroundingTextInfo extended = generic;
+  const auto verified = [&] {
+    return TipSurroundingTextUtil::VerifiedEmptySurroundings(generic, extended);
+  };
+  EXPECT_FALSE(verified());
+  generic.has_selected_text = true;
+  EXPECT_TRUE(verified());
+  generic.selected_text = L"x";
+  EXPECT_FALSE(verified());
+  generic.selected_text.clear();
+  generic.used_legacy_imm32_fallback = true;
+  EXPECT_FALSE(verified());
+  generic.used_legacy_imm32_fallback = false;
+  for (auto* info : {&generic, &extended}) {
+    info->SetInputScopes({});
+    EXPECT_FALSE(info->typing_sound_scope_blocked);
+    EXPECT_FALSE(verified());
+    for (const auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PASSWORD,
+                             IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN,
+                             IS_ALPHANUMERIC_PIN_SET, IS_PHRASELIST}) {
+      info->SetInputScopes({IS_DEFAULT, scope});
+      EXPECT_TRUE(info->typing_sound_scope_blocked);
+      EXPECT_FALSE(info->allows_empty_context);
+      EXPECT_EQ(info->is_password_input_scope, scope == IS_PASSWORD);
+      EXPECT_EQ(info->is_private_input_scope, scope == IS_PRIVATE);
+      EXPECT_FALSE(verified());
+    }
+    info->SetInputScopes({IS_TEXT});
+    EXPECT_TRUE(verified());
+    info->in_composition = true;
+    EXPECT_FALSE(verified());
+    info->in_composition = false;
+    info->is_password_input_scope = true;
+    EXPECT_FALSE(verified());
+    info->is_password_input_scope = false;
+    info->is_private_input_scope = true;
+    EXPECT_FALSE(verified());
+    info->is_private_input_scope = false;
+    info->has_preceding_text = false;
+    EXPECT_FALSE(verified());
+    info->has_preceding_text = true;
+    info->following_text = L"x";
+    EXPECT_FALSE(verified());
+    info->following_text.clear();
+    EXPECT_TRUE(verified());
+  }
+}
+
+TEST(TipSurroundingTextUtilTest,
+     SecurityS3MixedScopesRequireTwoFreshOrdinaryReads) {
+  TipSurroundingTextInfo generic;
+  generic.has_preceding_text = generic.has_following_text = true;
+  generic.has_selected_text = true;
+  generic.SetInputScopes({IS_TEXT});
+  TipSurroundingTextInfo extended = generic;
+  const auto verified = [&] {
+    return TipSurroundingTextUtil::VerifiedEmptySurroundings(generic, extended);
+  };
+  ASSERT_TRUE(verified());
+
+  // Keep the strings empty throughout. Both flags must survive a mixed
+  // scope, even when the host also supplies a normal scope.
+  generic.SetInputScopes({IS_TEXT, IS_PRIVATE, IS_PASSWORD});
+  extended.SetInputScopes({IS_PASSWORD, IS_PRIVATE, IS_TEXT});
+  for (const auto* info : {&generic, &extended}) {
+    EXPECT_TRUE(info->is_private_input_scope);
+    EXPECT_TRUE(info->is_password_input_scope);
+    EXPECT_TRUE(info->typing_sound_scope_blocked);
+    EXPECT_FALSE(info->local_lexicon_normal_input);
+  }
+  EXPECT_FALSE(verified());
+
+  // The two TSF reads can disagree during a transition. Missing scope
+  // clears the old flags but still cannot authorize empty context.
+  generic.SetInputScopes({});
+  EXPECT_FALSE(generic.is_private_input_scope);
+  EXPECT_FALSE(generic.is_password_input_scope);
+  EXPECT_FALSE(generic.local_lexicon_normal_input);
+  extended.SetInputScopes({IS_CHAT});
+  EXPECT_TRUE(extended.local_lexicon_normal_input);
+  EXPECT_FALSE(verified());
+  generic.SetInputScopes({IS_CHAT});
+  EXPECT_TRUE(generic.local_lexicon_normal_input);
+  EXPECT_TRUE(verified());
+}
+
 TEST(TipSurroundingTextUtilTest, ExplicitSelectionNeedsTsfProvenance) {
   TipSurroundingTextInfo info;
   EXPECT_FALSE(TipSurroundingTextUtil::HasExplicitlySelectedTextForReconversion(

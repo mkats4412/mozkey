@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -135,6 +136,51 @@ class ComposerTest : public ::testing::Test {
   std::shared_ptr<Request> request_;
   std::shared_ptr<Config> config_;
 };
+
+TEST_F(ComposerTest, RewriteBoundaryIsFromTheRuleThatConsumedOldInput) {
+  table_->AddRule("a", "あ", "");
+  table_->AddRule("n", "ん", "");
+  table_->AddRule("na", "な", "");
+  table_->AddRule(".", "。", "");
+  table_->AddRule("n;", "ん。", "");
+  table_->AddRule("q", "きょうは", "k");
+  table_->AddRuleWithAttributes("kj", "。", "", DISPLAY_AMBIGUOUS_RESULT);
+  table_->AddRule("kj;", "！", "");
+  table_->AddRuleWithAttributes("w", "えん", "k", DISPLAY_AMBIGUOUS_RESULT);
+  table_->AddRule("wa", "あ", "");
+  table_->AddRule("k;", "です。", "");
+  table_->AddRule("w:", "えんです。", "");
+
+  struct Case {
+    const char* input;
+    char last;
+    const char* expected;
+    std::optional<size_t> rewrite_from;
+  };
+  const Case cases[] = {
+      {"an", '.', "あん。", std::nullopt},
+      {"an", ';', "あん。", 1},
+      {"qj", ';', "きょうは！", 4},
+      {"aw", ';', "あえんです。", std::nullopt},
+      {"aw", ':', "あえんです。", 1},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(std::string(test.input) + test.last);
+    composer_->Reset();
+    for (const char c : std::string(test.input)) {
+      ASSERT_TRUE(InsertKey(std::string(1, c), composer_.get()));
+    }
+    Composer control = *composer_;
+    commands::KeyEvent key;
+    key.set_key_code(test.last);
+    std::optional<size_t> rewrite_from = 999;
+    ASSERT_TRUE(composer_->InsertCharacterKeyEvent(key, '\0', &rewrite_from));
+    EXPECT_EQ(rewrite_from, test.rewrite_from);
+    EXPECT_EQ(composer_->GetStringForPreedit(), test.expected);
+    ASSERT_TRUE(control.InsertCharacterKeyEvent(key));
+    ExpectSameComposer(*composer_, control);
+  }
+}
 
 TEST_F(ComposerTest, DisplayedAmbiguousRomanResultIsSemanticState) {
   config_->set_preedit_method(Config::ROMAN);
@@ -1388,6 +1434,48 @@ TEST_F(ComposerTest, ShiftKeyOperationForKatakana) {
   // EXPECT_EQ(composer_->GetStringForPreedit(), "カタカな");
 
   EXPECT_EQ(composer_->GetStringForPreedit(), "カＴあｋアな");
+}
+
+// The borrowing API must still observe mutable aliases, while the snapshot
+// API must keep the old rules alive across copies and config replacement.
+TEST_F(ComposerTest, EnglishIndexSnapshotLifecycle) {
+  Config config;
+  config.set_preedit_method(Config::ROMAN);
+  config.set_auto_switch_composition_mode(false);
+  config.set_enable_english_input_exceptions(true);
+  config.set_shift_key_mode_switch(Config::OFF);
+  auto* entry = config.add_english_input_exceptions();
+  entry->set_input("github");
+  entry->set_preferred("GitHub");
+  entry->set_behavior(Config::EnglishInputException::AUTO_ASCII);
+  auto mutable_config = std::make_shared<Config>(config);
+  Request request;
+  auto table = std::make_shared<Table>();
+  ASSERT_TRUE(table->InitializeWithRequestAndConfig(request, config));
+  Composer snapshot(table, request, config);
+  Composer copy = snapshot;
+  Composer borrowing(table, std::make_shared<const Request>(request),
+                     mutable_config);
+  auto type = [](Composer* c) {
+    c->Reset();
+    for (char ch : std::string("korehagithubdesu")) {
+      EXPECT_TRUE(InsertKey(std::string(1, ch), c));
+    }
+    return c->GetStringForPreedit();
+  };
+  EXPECT_EQ(type(&snapshot), "これはgithubです");
+  EXPECT_EQ(type(&borrowing), "これはgithubです");
+  mutable_config->mutable_english_input_exceptions(0)->set_enabled(false);
+  EXPECT_NE(type(&borrowing), "これはgithubです");
+  snapshot.SetConfigSnapshot(std::make_shared<const Config>(*mutable_config));
+  EXPECT_EQ(type(&snapshot), type(&borrowing));
+  EXPECT_EQ(type(&copy), "これはgithubです");
+  snapshot = copy;
+  EXPECT_EQ(type(&snapshot), "これはgithubです");
+  snapshot.SetConfig(mutable_config);
+  EXPECT_EQ(type(&snapshot), type(&borrowing));
+  mutable_config->mutable_english_input_exceptions(0)->set_enabled(true);
+  EXPECT_EQ(type(&snapshot), "これはgithubです");
 }
 
 TEST_F(ComposerTest, AutoSwitchCompositionModeEnabled) {
